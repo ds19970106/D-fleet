@@ -70,7 +70,12 @@ description: Use herdr-fleet to submit, decompose, and dispatch parallel multi-r
      herdr-fleet digest [T001]
      ```
 
-5. **Follow-up, merge-push, and cleanup**
+5. **Pause/resume, follow-up, merge-push, and cleanup**
+   - Pause an active task (closes running worker/planner tabs while preserving all worktrees and edits) and resume it later:
+     ```bash
+     herdr-fleet pause T001
+     herdr-fleet resume T001 [--no-dispatch]
+     ```
    - Open a derived follow-up conversation anchored to a deliverable:
      ```bash
      herdr-fleet followup T001 --doc path/to/output.md "Follow-up question"

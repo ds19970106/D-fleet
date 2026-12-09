@@ -624,6 +624,7 @@ def select_dispatchable_subtasks(
     max_workers: int | None = None,
     pool_states: dict[str, dict[str, Any]] | None = None,
     profile_usage: dict[str, dict[str, Any]] | None = None,
+    paused_task_ids: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """Pure work-conserving DAG + concurrency + usage-balancer + cooldown + spillover + write-scope scheduler.
 
@@ -667,7 +668,12 @@ def select_dispatchable_subtasks(
         and (task_id is None or s["task_id"] == task_id)
     ]
 
+    paused_ids = paused_task_ids or set()
     for cand in candidates:
+        if cand["task_id"] in paused_ids:
+            held.append((cand["id"], "task paused"))
+            continue
+
         unmet = [d for d in cand["depends_on"] if (by_id.get(d) or {}).get("status") != "done"]
         if unmet:
             held.append((cand["id"], f"waiting deps: {', '.join(unmet)}"))
@@ -1220,6 +1226,7 @@ def sync_with_herdr(
             "running": sum(1 for s in core_subs if s["status"] == "running"),
             "blocked": sum(1 for s in core_subs if s["status"] == "blocked"),
             "failed": sum(1 for s in core_subs if s["status"] == "failed"),
+            "paused": sum(1 for s in core_subs if s["status"] == "paused"),
             "pending": sum(1 for s in core_subs if s["status"] in ("pending", "ready")),
             "followups": len(followup_subs),
             "active_followups": sum(
@@ -1853,6 +1860,218 @@ def delete_task_and_resources(
         "closed_workspaces": closed_workspaces,
         "removed_worktrees": removed_worktrees,
         "warnings": warnings,
+    }
+
+
+def pause_task(
+    cfg: FleetConfig,
+    db: FleetDB,
+    herdr: HerdrClient,
+    task_id: str,
+) -> dict[str, Any]:
+    """Pause an in-progress task: close running agents/planner tabs while preserving all worktrees & edits."""
+    task = db.get_task(task_id)
+    if not task:
+        raise ValueError(f"Task not found: {task_id}")
+    if task["status"] in ("done", "cancelled"):
+        raise ValueError(f"Task {task_id} is already {task['status']} and cannot be paused")
+    if task["status"] == "paused":
+        return {
+            "task_id": task_id,
+            "status": "paused",
+            "already_paused": True,
+            "paused_subtasks": [],
+            "closed_tabs": [],
+            "closed_planner": False,
+        }
+
+    # Mark paused first so background auto-dispatch skips this task immediately
+    db.update_task(task_id, status="paused")
+
+    closed_tabs: list[str] = []
+    paused_subtasks: list[str] = []
+    closed_planner = False
+    warnings: list[str] = []
+
+    planner_tab = task.get("planner_tab_id")
+    planner_ws = task.get("planner_workspace_id")
+    if planner_tab:
+        try:
+            herdr.tab_close(planner_tab)
+            closed_tabs.append(planner_tab)
+            closed_planner = True
+        except Exception as exc:
+            warnings.append(f"close planner tab {planner_tab}: {exc}")
+        db.update_task(
+            task_id,
+            planner_agent_name=None,
+            planner_pane_id=None,
+            planner_tab_id=None,
+            planner_workspace_id=None,
+        )
+        if planner_ws:
+            still_using = any(
+                t.get("planner_workspace_id") == planner_ws and t.get("planner_tab_id")
+                for t in db.list_tasks(include_done=False)
+            )
+            if not still_using:
+                try:
+                    herdr.workspace_close(planner_ws)
+                except Exception:
+                    pass
+
+    subs = db.list_subtasks(task_id)
+    for s in subs:
+        if s.get("subtask_kind", "task") != "task":
+            continue
+        if s["status"] not in ("running", "blocked", "verifying"):
+            continue
+        tab_id = s.get("tab_id")
+        if tab_id:
+            try:
+                herdr.tab_close(tab_id)
+                closed_tabs.append(tab_id)
+            except Exception as exc:
+                warnings.append(f"close tab {tab_id} ({s['id']}): {exc}")
+        db.update_subtask(
+            s["id"],
+            status="paused",
+            herdr_status="paused",
+            pane_id=None,
+            tab_id=None,
+            agent_name=None,
+            agent_kind=None,
+            waiting_on=[],
+        )
+        paused_subtasks.append(s["id"])
+
+    db.add_event(
+        "task_paused",
+        f"Paused task {task_id} (paused_subtasks={len(paused_subtasks)}, closed_planner={closed_planner}; worktrees preserved)",
+        task_id=task_id,
+    )
+    return {
+        "task_id": task_id,
+        "status": "paused",
+        "already_paused": False,
+        "paused_subtasks": paused_subtasks,
+        "closed_tabs": closed_tabs,
+        "closed_planner": closed_planner,
+        "warnings": warnings,
+    }
+
+
+def resume_task(
+    cfg: FleetConfig,
+    db: FleetDB,
+    herdr: HerdrClient,
+    task_id: str,
+    *,
+    auto_dispatch: bool = True,
+    async_dispatch: bool = False,
+    resource_probe_fn=None,
+) -> dict[str, Any]:
+    """Resume a paused task, restoring paused subtasks into their preserved worktrees and re-dispatching."""
+    task = db.get_task(task_id)
+    if not task:
+        raise ValueError(f"Task not found: {task_id}")
+    if task["status"] in ("done", "cancelled"):
+        raise ValueError(f"Task {task_id} is already {task['status']} and cannot be resumed")
+    if task["status"] != "paused":
+        return {
+            "task_id": task_id,
+            "status": task["status"],
+            "already_running": True,
+            "resumed_subtasks": [],
+        }
+
+    subs = db.list_subtasks(task_id)
+    core_subs = [s for s in subs if s.get("subtask_kind", "task") == "task"]
+    resumed_subtasks: list[str] = []
+
+    resume_marker = "## [任务已从暂停恢复]"
+    for s in core_subs:
+        if s["status"] != "paused":
+            continue
+        wt = s.get("worktree_path") or ""
+        new_prompt = s.get("prompt") or ""
+        if wt and Path(wt).exists() and resume_marker not in new_prompt:
+            new_prompt = (
+                new_prompt
+                + f"\n\n{resume_marker}\n"
+                + f"- 本子任务此前被用户手动暂停，现已恢复执行。\n"
+                + f"- 你的隔离 worktree（`{wt}`）已完整保留暂停前的全部提交与未提交改动，请先运行 `git status` 和 `git log --oneline -n 5` 核查现有进度，复用已有成果继续完成剩余工作、验收测试、`git commit` 并执行 `herdr-fleet report {s['id']} --status done ...`。\n"
+            )
+        upd: dict[str, Any] = {
+            "status": "pending",
+            "herdr_status": "unassigned",
+            "pane_id": None,
+            "tab_id": None,
+            "agent_name": None,
+            "agent_kind": None,
+            "prompt": new_prompt,
+        }
+        if str(s.get("summary") or "").startswith(STALLED_SUMMARY_PREFIX):
+            upd["summary"] = ""
+        db.update_subtask(s["id"], **upd)
+        resumed_subtasks.append(s["id"])
+
+    if not core_subs:
+        db.update_task(task_id, status="planning")
+        new_status = "planning"
+    else:
+        db.update_task(task_id, status="queued")
+        new_status = db.recompute_task_status(task_id)
+
+    db.add_event(
+        "task_resumed",
+        f"Resumed task {task_id} -> {new_status} (resumed_subtasks={len(resumed_subtasks)})",
+        task_id=task_id,
+    )
+
+    dispatched: Any = None
+    if auto_dispatch:
+        if async_dispatch:
+            tid_copy = task_id
+            status_copy = new_status
+
+            def _bg_resume() -> None:
+                try:
+                    with FleetDB(cfg.db_path) as bg_db:
+                        if status_copy == "planning":
+                            t_now = bg_db.get_task(tid_copy)
+                            if t_now and t_now["status"] == "planning":
+                                spawn_planner(cfg, bg_db, herdr, t_now, resource_probe_fn=resource_probe_fn)
+                        else:
+                            dispatch_ready(cfg, bg_db, herdr, task_id=tid_copy, resource_probe_fn=resource_probe_fn)
+                except Exception as exc:
+                    try:
+                        with FleetDB(cfg.db_path) as bg_db:
+                            bg_db.add_event(
+                                "resume_dispatch_error",
+                                f"Failed to auto-dispatch resumed {tid_copy}: {exc}",
+                                task_id=tid_copy,
+                            )
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_bg_resume, daemon=True).start()
+        else:
+            if new_status == "planning":
+                t_now = db.get_task(task_id)
+                if t_now:
+                    dispatched = spawn_planner(cfg, db, herdr, t_now, resource_probe_fn=resource_probe_fn)
+            else:
+                dispatched = dispatch_ready(
+                    cfg, db, herdr, task_id=task_id, resource_probe_fn=resource_probe_fn
+                )
+
+    return {
+        "task_id": task_id,
+        "status": (db.get_task(task_id) or {}).get("status") or new_status,
+        "already_running": False,
+        "resumed_subtasks": resumed_subtasks,
+        "dispatched": dispatched,
     }
 
 
@@ -2690,6 +2909,9 @@ def _dispatch_ready_unlocked(
 
     all_subtasks = db.list_subtasks()
     by_id = {s["id"]: s for s in all_subtasks}
+    paused_task_ids = {
+        t["id"] for t in db.list_tasks(include_done=False) if t.get("status") == "paused"
+    }
     pool_states = db.get_pool_states()
     profile_usage = db.get_profile_usage()
     selected, held = select_dispatchable_subtasks(
@@ -2699,6 +2921,7 @@ def _dispatch_ready_unlocked(
         max_workers=max_workers,
         pool_states=pool_states,
         profile_usage=profile_usage,
+        paused_task_ids=paused_task_ids,
     )
 
     probe_fn = resource_probe_fn or (lambda: probe_host_resources(cfg.guard))
@@ -2978,9 +3201,14 @@ def _wake_ready_waiters(
     """Wake up any running/blocked agent whose dynamic `waiting_on` deps are now all done."""
     all_subs = db.list_subtasks()
     by_id = {s["id"]: s for s in all_subs}
+    paused_task_ids = {
+        t["id"] for t in db.list_tasks(include_done=False) if t.get("status") == "paused"
+    }
     woken: list[str] = []
 
     for sub in all_subs:
+        if sub["task_id"] in paused_task_ids:
+            continue
         waiting = sub.get("waiting_on") or []
         if not waiting or sub["status"] != "blocked" or not sub.get("agent_name"):
             continue

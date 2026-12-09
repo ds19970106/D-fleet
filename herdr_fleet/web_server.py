@@ -29,7 +29,9 @@ from .orchestrator import (
     dispatch_ready,
     ensure_coordinator,
     finish_planner,
+    pause_task,
     resume_stalled_agent,
+    resume_task,
     run_auto_dispatch_tick,
     send_message_to_agent,
     spawn_followup_agent,
@@ -558,7 +560,7 @@ def build_state_payload(cfg: FleetConfig, herdr: HerdrClient | None = None) -> d
             "active_tasks": sum(
                 1
                 for t in view.tasks
-                if t["status"] not in ("done", "cancelled")
+                if t["status"] not in ("done", "cancelled", "paused")
                 or t.get("display_status") in ("followup_working", "followup_blocked", "merging_push", "merge_push_blocked")
             ),
             "total_tasks": len(view.tasks),
@@ -899,6 +901,36 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                         return
                     with FleetDB(cfg.db_path) as db:
                         res = delete_task_and_resources(cfg, db, client, task_id)
+                    _invalidate_state_cache()
+                    self._send_json({"ok": True, "result": res})
+                    return
+
+                if parsed.path == "/api/task/pause":
+                    task_id = str(body.get("task_id") or "").strip()
+                    if not task_id:
+                        self._send_json({"error": "task_id required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    with FleetDB(cfg.db_path) as db:
+                        res = pause_task(cfg, db, client, task_id)
+                    _invalidate_state_cache()
+                    self._send_json({"ok": True, "result": res})
+                    return
+
+                if parsed.path == "/api/task/resume":
+                    task_id = str(body.get("task_id") or "").strip()
+                    if not task_id:
+                        self._send_json({"error": "task_id required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    async_disp = bool(body.get("async_dispatch", isinstance(client, HerdrClient)))
+                    with FleetDB(cfg.db_path) as db:
+                        res = resume_task(
+                            cfg,
+                            db,
+                            client,
+                            task_id,
+                            auto_dispatch=bool(body.get("auto_dispatch", True)),
+                            async_dispatch=async_disp,
+                        )
                     _invalidate_state_cache()
                     self._send_json({"ok": True, "result": res})
                     return

@@ -30,7 +30,9 @@ from .orchestrator import (
     dispatch_ready,
     ensure_coordinator,
     finish_planner,
+    pause_task,
     report_subtask,
+    resume_task,
     spawn_followup_agent,
     spawn_merge_push_agent,
     submit_task,
@@ -98,9 +100,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdone = sub.add_parser("planner-done", help="Close an ephemeral task Planner tab and launch queued planners")
     p_pdone.add_argument("task_id", help="Task ID (e.g. T001)")
 
-    # delete
+    # delete / pause / resume
     p_del = sub.add_parser("delete", help="Delete a task and close/remove its Herdr tabs, workspace, and worktrees")
     p_del.add_argument("task_id", help="Task ID (e.g. T003)")
+
+    p_pause = sub.add_parser("pause", help="Pause an active task (stop running tabs while preserving worktrees & edits)")
+    p_pause.add_argument("task_id", help="Task ID (e.g. T010)")
+
+    p_resume = sub.add_parser("resume", help="Resume a paused task and re-dispatch its subtasks")
+    p_resume.add_argument("task_id", help="Task ID (e.g. T010)")
+    p_resume.add_argument("--no-dispatch", action="store_true", help="Restore status without immediately dispatching")
 
     # followup (derived interactive conversation anchored to a task deliverable)
     p_fw = sub.add_parser("followup", help="Launch a derived interactive conversation subagent for a task deliverable")
@@ -320,6 +329,16 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "delete":
             res = delete_task_and_resources(cfg, db, herdr, args.task_id)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "pause":
+            res = pause_task(cfg, db, herdr, args.task_id)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "resume":
+            res = resume_task(cfg, db, herdr, args.task_id, auto_dispatch=not args.no_dispatch)
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
 

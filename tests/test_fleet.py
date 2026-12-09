@@ -2334,6 +2334,127 @@ class FleetTests(unittest.TestCase):
             self.assertIn("[已停用]", rendered)
             self.assertIn("已停用凭证池提示", rendered)
 
+    def test_pause_and_resume_task_preserves_worktree_and_blocks_dispatch(self) -> None:
+        import json as _json
+        import threading as _threading
+        import urllib.request as _req
+        from herdr_fleet.config import RepoConfig
+        from herdr_fleet.orchestrator import cleanup_subtasks, pause_task, resume_task
+
+        repo_dir = self.tmp_path / "PAUSE_REPO"
+        subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test User"], check=True)
+        (repo_dir / "README.md").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo_dir), "add", "README.md"], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "init"], check=True, capture_output=True)
+
+        self.cfg.repos["PAUSE_REPO"] = RepoConfig(
+            name="PAUSE_REPO",
+            path=repo_dir,
+            default_base="main",
+            build_hint="test",
+        )
+        herdr = FakeHerdrClient()
+
+        with FleetDB(self.cfg.db_path) as db:
+            t = db.create_task("Pauseable feature", "PAUSE_REPO")
+            apply_plan(
+                self.cfg,
+                db,
+                t["id"],
+                {
+                    "subtasks": [
+                        {"id": "s1", "title": "Part 1", "repo": "PAUSE_REPO", "write_scope": ["a.txt"], "profile": "architect"},
+                        {"id": "s2", "title": "Part 2", "repo": "PAUSE_REPO", "write_scope": ["b.txt"], "depends_on": ["s1"], "profile": "architect"},
+                        {"id": "s3", "title": "Part 3", "repo": "PAUSE_REPO", "write_scope": ["c.txt"], "profile": "architect"},
+                    ]
+                },
+            )
+            # Launch only s1 first
+            disp1 = dispatch_ready(self.cfg, db, herdr, task_id="T001", max_workers=1)  # type: ignore[arg-type]
+            self.assertEqual([x["subtask_id"] for x in disp1["launched"]], ["T001-s1"])
+            s1_wt = Path(disp1["launched"][0]["worktree"])
+            s1_tab = db.get_subtask("T001-s1")["tab_id"]  # type: ignore[index]
+            # Write uncommitted progress in s1's worktree
+            (s1_wt / "wip.txt").write_text("in-progress work\n", encoding="utf-8")
+
+        # Pause & resume through live HTTP endpoints
+        srv = create_server(self.cfg, host="127.0.0.1", port=0, herdr=herdr)  # type: ignore[arg-type]
+        port = srv.server_address[1]
+        th = _threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            def _post(path: str, payload: dict) -> dict:
+                req = _req.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=_json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with _req.urlopen(req, timeout=5) as resp:
+                    return _json.loads(resp.read().decode("utf-8"))
+
+            pause_res = _post("/api/task/pause", {"task_id": "T001"})
+            self.assertTrue(pause_res["ok"])
+            self.assertEqual(pause_res["result"]["status"], "paused")
+            self.assertEqual(pause_res["result"]["paused_subtasks"], ["T001-s1"])
+            self.assertIn(s1_tab, herdr.closed_tabs)
+            # Worktree and uncommitted edits MUST stay intact
+            self.assertTrue((s1_wt / "wip.txt").exists())
+
+            # Remove closed pane from FakeHerdrClient snapshot to mirror real Herdr
+            herdr._snap["panes"] = []
+            herdr._snap["agents"] = []
+
+            # State remains paused, not counted in active_tasks, and dispatch holds s3
+            with _req.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=5) as resp:
+                st = _json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(st["summary"]["active_tasks"], 0)
+            t1_view = {x["id"]: x for x in st["tasks"]}["T001"]
+            self.assertEqual(t1_view["status"], "paused")
+            self.assertEqual(t1_view["display_status"], "paused")
+
+            with FleetDB(self.cfg.db_path) as db:
+                disp_while_paused = dispatch_ready(self.cfg, db, herdr)  # type: ignore[arg-type]
+                self.assertEqual(disp_while_paused["launched"], [])
+                self.assertIn(("T001-s3", "task paused"), disp_while_paused["held"])
+                # cleanup --all-done must NEVER delete a paused subtask's worktree
+                cleaned = cleanup_subtasks(self.cfg, db, herdr, all_done=True)  # type: ignore[arg-type]
+                self.assertEqual(cleaned, [])
+                self.assertTrue((s1_wt / "wip.txt").exists())
+
+            # Resume task -> re-dispatches s1 & s3 and preserves wip.txt in s1's worktree
+            resume_res = _post("/api/task/resume", {"task_id": "T001", "async_dispatch": False})
+            self.assertTrue(resume_res["ok"])
+            self.assertEqual(resume_res["result"]["status"], "running")
+            self.assertEqual(resume_res["result"]["resumed_subtasks"], ["T001-s1"])
+            self.assertTrue((s1_wt / "wip.txt").exists())
+            brief_after = (self.cfg.state_dir / "briefs" / "T001-s1.md").read_text(encoding="utf-8")
+            self.assertIn("任务已从暂停恢复", brief_after)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # Also test pausing & resuming a task still in `planning`
+        with FleetDB(self.cfg.db_path) as db:
+            t2 = submit_task(
+                self.cfg,
+                db,
+                herdr,  # type: ignore[arg-type]
+                title="Planning pause test",
+                repo="PAUSE_REPO",
+                description="Need decomposition",
+                mode="planner",
+            )
+            self.assertEqual(t2["status"], "planning")
+            p2 = pause_task(self.cfg, db, herdr, t2["id"])  # type: ignore[arg-type]
+            self.assertTrue(p2["closed_planner"])
+            self.assertEqual(db.get_task(t2["id"])["status"], "paused")  # type: ignore[index]
+            r2 = resume_task(self.cfg, db, herdr, t2["id"], auto_dispatch=True)  # type: ignore[arg-type]
+            self.assertEqual(r2["status"], "planning")
+            self.assertTrue(r2["dispatched"]["started"])
+
 
 if __name__ == "__main__":
     unittest.main()

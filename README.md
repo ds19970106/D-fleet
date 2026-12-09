@@ -443,9 +443,11 @@ herdr-fleet report T001-s1 \
 herdr-fleet followup T001 --doc docs/design.md --repo core-app "请评估高并发场景下的降级策略"
 herdr-fleet merge-push T001 --repo backend-svc --branch main --remote origin "解决冲突后运行单测再推送"
 
-# 7. 资源清理与任务删除
+# 7. 任务暂停/恢复、资源清理与任务删除
+herdr-fleet pause T001                                # 暂停进行中任务（关闭运行中终端与 Planner，完整保留 worktree 与未提交改动）
+herdr-fleet resume T001                               # 恢复已暂停任务并在原 worktree 中自动续跑（加 --no-dispatch 仅恢复状态）
 herdr-fleet cleanup --task T001                       # 回收指定任务已完成子任务的 Tab 与 Worktree
-herdr-fleet cleanup --all-done                        # 回收所有已完成/失败子任务资源
+herdr-fleet cleanup --all-done                        # 回收所有已完成/失败子任务资源（不会删除已暂停任务的 Worktree）
 herdr-fleet cleanup --task T001 --force               # 强制移除含未跟踪文件的 Worktree
 herdr-fleet delete T001                               # 彻底删除任务记录并关闭/清理全部关联资源
 ```

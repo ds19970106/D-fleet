@@ -442,8 +442,8 @@ class FleetDB:
         task = self.get_task(task_id)
         if not task:
             return "unknown"
-        if task["status"] == "cancelled":
-            return "cancelled"
+        if task["status"] in ("cancelled", "paused"):
+            return task["status"]
         subs = [s for s in self.list_subtasks(task_id) if s.get("subtask_kind", "task") == "task"]
         if not subs:
             return task["status"]

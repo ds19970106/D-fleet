@@ -258,6 +258,15 @@
       background: #dceafd;
       border-color: rgba(29, 108, 196, 0.48);
     }
+    .btn.amber {
+      background: var(--amber-soft);
+      border-color: rgba(184, 109, 10, 0.3);
+      color: var(--amber);
+    }
+    .btn.amber:hover {
+      background: #f9e8c8;
+      border-color: rgba(184, 109, 10, 0.48);
+    }
     .btn:disabled {
       opacity: 0.55;
       cursor: not-allowed;
@@ -982,7 +991,7 @@
       white-space: nowrap;
     }
     .p-working, .p-running { background: var(--emerald-soft); color: var(--emerald); }
-    .p-idle, .p-queued, .p-pending, .p-planning { background: var(--amber-soft); color: var(--amber); }
+    .p-idle, .p-queued, .p-pending, .p-planning, .p-paused { background: var(--amber-soft); color: var(--amber); }
     .p-blocked, .p-failed, .p-stalled, .p-exited, .p-dispatch_error { background: var(--coral-soft); color: var(--coral); }
     .p-completed { background: var(--sky-soft); color: var(--sky); }
     .p-done { background: var(--sky-soft); color: var(--sky); }
@@ -1066,6 +1075,11 @@
       border-color: rgba(29, 108, 196, 0.36);
       background: linear-gradient(180deg, #ffffff 0%, #f6faff 100%);
       box-shadow: 0 6px 18px -14px rgba(29, 108, 196, 0.22);
+    }
+    .task-card.is-paused {
+      border-style: dashed;
+      border-color: rgba(184, 109, 10, 0.35);
+      background: #fdfcf9;
     }
     .task-top {
       display: flex;
@@ -2079,6 +2093,7 @@
       pending: "等待中",
       queued: "排队中",
       planning: "拆解中",
+      paused: "已暂停",
       unknown: "未知"
     };
 
@@ -2091,6 +2106,7 @@
     let isDeletingTask = false;
     let isStartingFollowup = false;
     let isStartingMergePush = false;
+    let busyTaskActions = new Set();
     let mergePushBundle = null;
     let followupContext = null;
     let submitRequestId = "";
@@ -2645,12 +2661,17 @@
         const badgeStatus = t.display_status || t.status;
         const isLiveDerived = badgeStatus === "followup_working";
         const isLivePush = badgeStatus === "merging_push";
+        const isPaused = t.status === "paused";
+        const canPause = ["planning", "queued", "running", "blocked"].includes(t.status);
         const liveDot = (isLiveDerived || isLivePush)
           ? `<span class="pulse-dot" style="width:6px; height:6px; background:currentColor;"></span>`
           : "";
+        const cardModClass = isLiveDerived
+          ? "is-live-derived"
+          : (isLivePush ? "is-live-push" : (isPaused ? "is-paused" : ""));
 
         return `
-          <div class="task-card ${isLiveDerived ? "is-live-derived" : (isLivePush ? "is-live-push" : "")}">
+          <div class="task-card ${cardModClass}">
             <div class="task-top">
               <div>
                 <span class="task-id">${esc(t.id)}</span>
@@ -2669,6 +2690,12 @@
               </span>
               <span style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <span style="font-family:var(--mono); font-size:11.5px;">${c.done}/${c.total} 子任务</span>
+                ${canPause
+                  ? `<button class="btn amber xs" onclick="pauseTask('${esc(t.id)}')" title="暂停任务：关闭运行中终端并停止后续派发，完整保留已做改动与 worktree">暂停</button>`
+                  : (isPaused
+                    ? `<button class="btn emerald xs" onclick="resumeTask('${esc(t.id)}')" title="恢复任务并在原 worktree 中继续推进">继续执行</button>`
+                    : "")
+                }
                 ${t.active_merge_push
                   ? `<button class="btn sky xs" onclick="focusAgent('${esc(t.active_merge_push.agent_name)}', '${esc(t.active_merge_push.pane_id || '')}')" title="聚焦到正在执行的合并推送 Agent">推送中 ↗</button>`
                   : ((t.status === "done" && t.has_repo_changes)
@@ -2853,6 +2880,37 @@
         fetchState();
       } catch (e) {
         showToast(`续跑失败：${e.message}`);
+      }
+    }
+
+    async function pauseTask(taskId) {
+      if (busyTaskActions.has(taskId)) return;
+      busyTaskActions.add(taskId);
+      try {
+        const res = await apiPost("/api/task/pause", { task_id: taskId });
+        const nSub = (res.result.paused_subtasks || []).length;
+        const planNote = res.result.closed_planner ? "并停止拆解 Planner，" : "";
+        showToast(`已暂停任务 ${taskId}（${planNote}暂停 ${nSub} 个运行中子任务，代码与 worktree 已完整保留）`);
+        fetchState(true);
+      } catch (e) {
+        showToast(`暂停失败：${e.message}`);
+      } finally {
+        busyTaskActions.delete(taskId);
+      }
+    }
+
+    async function resumeTask(taskId) {
+      if (busyTaskActions.has(taskId)) return;
+      busyTaskActions.add(taskId);
+      try {
+        const res = await apiPost("/api/task/resume", { task_id: taskId, async_dispatch: true });
+        const nSub = (res.result.resumed_subtasks || []).length;
+        showToast(`已恢复任务 ${taskId}（${nSub ? `恢复 ${nSub} 个子任务，` : ""}正在自动拉起 Agent）`);
+        fetchState(true);
+      } catch (e) {
+        showToast(`恢复失败：${e.message}`);
+      } finally {
+        busyTaskActions.delete(taskId);
       }
     }
 
