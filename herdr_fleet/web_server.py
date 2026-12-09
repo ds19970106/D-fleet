@@ -6,6 +6,7 @@ from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
+import gzip
 import json
 import mimetypes
 from pathlib import Path
@@ -17,7 +18,15 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .config import FleetConfig
+from .config import FleetConfig, remove_repo_from_config, upsert_repo_in_config
+from .contexts import (
+    build_planner_context_bundle,
+    build_worker_context_bundle,
+    delete_context,
+    get_context,
+    list_contexts,
+    save_context,
+)
 from .dashboard import collect_pools_and_profiles, format_digest
 from .db import FleetDB
 from .git_ops import inspect_task_repo_changes, sanitize_slug
@@ -25,18 +34,25 @@ from .herdr_client import HerdrClient, activate_herdr_terminal_app
 from .orchestrator import (
     cleanup_subtasks,
     close_followup_agent,
+    correct_subtask,
     delete_task_and_resources,
     dispatch_ready,
     ensure_coordinator,
     finish_planner,
     pause_task,
+    read_agent_output,
+    record_test_review,
+    resolve_live_target,
     resume_stalled_agent,
     resume_task,
     run_auto_dispatch_tick,
     send_message_to_agent,
+    set_task_priority,
     spawn_followup_agent,
     spawn_merge_push_agent,
+    spawn_test_reviewer,
     submit_task,
+    submit_test_plan,
     sync_with_herdr,
 )
 
@@ -542,10 +558,21 @@ def build_state_payload(cfg: FleetConfig, herdr: HerdrClient | None = None) -> d
             "path": str(r.path),
             "exists": r.path.exists(),
             "default_base": r.default_base,
+            "agents_md": r.agents_md,
+            "repo_check_cmd": r.repo_check_cmd,
             "build_hint": r.build_hint,
+            "env": dict(r.env),
         }
         for name, r in cfg.repos.items()
     ]
+
+    slim_tasks: list[dict[str, Any]] = []
+    for t in view.tasks:
+        slim_subs = [
+            {k: v for k, v in s.items() if k != "prompt"}
+            for s in (t.get("subtasks") or [])
+        ]
+        slim_tasks.append({**t, "subtasks": slim_subs})
 
     return {
         "herdr_connected": view.herdr_connected,
@@ -568,7 +595,7 @@ def build_state_payload(cfg: FleetConfig, herdr: HerdrClient | None = None) -> d
         "host_resources": host_res,
         "by_model": view.by_model,
         "auth_pools": auth_pools,
-        "tasks": view.tasks,
+        "tasks": slim_tasks,
         "agents": view.agents,
         "alerts": view.alerts,
         "unmanaged_count": len(view.unmanaged_agents),
@@ -582,6 +609,7 @@ def build_state_payload(cfg: FleetConfig, herdr: HerdrClient | None = None) -> d
 class FleetHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 64
 
 
 def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
@@ -629,17 +657,28 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename, X-Mime-Type")
 
+        def _should_gzip(self, body_len: int) -> bool:
+            if body_len < 2048:
+                return False
+            ae = (self.headers.get("Accept-Encoding") or "").lower()
+            return "gzip" in ae
+
         def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            use_gzip = self._should_gzip(len(body))
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=5)
             try:
                 self.send_response(status)
                 self._send_cors()
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
+            except OSError:
                 pass
 
         def _send_html(self, path: Path) -> None:
@@ -647,15 +686,20 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                 self._send_json({"error": f"HTML file missing: {path}"}, status=HTTPStatus.NOT_FOUND)
                 return
             body = path.read_bytes()
+            use_gzip = self._should_gzip(len(body))
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=5)
             try:
                 self.send_response(HTTPStatus.OK)
                 self._send_cors()
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
+            except OSError:
                 pass
 
         def _read_json_body(self) -> dict[str, Any]:
@@ -681,6 +725,34 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                 return
             if parsed.path == "/api/health":
                 self._send_json({"ok": True})
+                return
+            if parsed.path == "/api/contexts":
+                qs = parse_qs(parsed.query)
+                layer = (qs.get("layer") or [""])[0].strip() or None
+                try:
+                    docs = list_contexts(cfg.contexts_dir, include_disabled=True, layer=layer)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "contexts_dir": str(cfg.contexts_dir),
+                            "contexts": [d.to_dict() for d in docs],
+                            "repos": list(cfg.repos.keys()),
+                        }
+                    )
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            if parsed.path == "/api/context":
+                qs = parse_qs(parsed.query)
+                cid = (qs.get("id") or [""])[0].strip()
+                if not cid:
+                    self._send_json({"error": "id required"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                doc = get_context(cfg.contexts_dir, cid)
+                if not doc:
+                    self._send_json({"error": f"Context not found: {cid}"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json({"ok": True, "context": doc.to_dict()})
                 return
             if parsed.path == "/api/state":
                 qs = parse_qs(parsed.query)
@@ -709,6 +781,21 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                     return
                 try:
                     self._send_json(build_merge_push_info_payload(cfg, task_id, herdr=client))
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if parsed.path == "/api/agent/read":
+                qs = parse_qs(parsed.query)
+                target = (qs.get("target") or [""])[0].strip()
+                raw_lines = (qs.get("lines") or ["60"])[0].strip()
+                if not target:
+                    self._send_json({"error": "target required"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    n_lines = int(raw_lines) if raw_lines.isdigit() else 60
+                    with FleetDB(cfg.db_path) as db:
+                        res = read_agent_output(db, client, target, lines=n_lines)
+                    self._send_json({"ok": True, **res})
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
@@ -793,14 +880,15 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                     if not target:
                         self._send_json({"error": "target required"}, status=HTTPStatus.BAD_REQUEST)
                         return
-                    res = send_message_to_agent(
-                        client,
-                        target=target,
-                        message=message,
-                        attachments=attachments,
-                    )
                     with FleetDB(cfg.db_path) as db:
-                        note = f"Sent message to {target}" + (f" with {len(attachments)} file(s)" if attachments else "")
+                        resolved_target, _ = resolve_live_target(db, client, target)
+                        res = send_message_to_agent(
+                            client,
+                            target=resolved_target,
+                            message=message,
+                            attachments=attachments,
+                        )
+                        note = f"Sent message to {resolved_target}" + (f" with {len(attachments)} file(s)" if attachments else "")
                         db.add_event("agent_message", note)
                     self._send_json({"ok": True, "result": res})
                     return
@@ -869,6 +957,7 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                     dedup_key = str(body.get("request_id") or "").strip() or None
                     async_planner = bool(body.get("async_planner", True))
                     planner_profile = str(body.get("planner_profile") or "").strip()
+                    priority = body.get("priority", 2)
                     mode = str(body.get("mode") or "").strip() or (
                         "none" if body.get("send_to_coordinator") is False else "planner"
                     )
@@ -888,6 +977,7 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                             dedup_key=dedup_key,
                             async_planner=async_planner,
                             planner_profile=planner_profile,
+                            priority=priority,
                         )
                     deduped = bool(task.pop("_deduplicated", False))
                     _invalidate_state_cache()
@@ -931,6 +1021,20 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                             auto_dispatch=bool(body.get("auto_dispatch", True)),
                             async_dispatch=async_disp,
                         )
+                    _invalidate_state_cache()
+                    self._send_json({"ok": True, "result": res})
+                    return
+
+                if parsed.path == "/api/task/priority":
+                    task_id = str(body.get("task_id") or "").strip()
+                    if not task_id:
+                        self._send_json({"error": "task_id required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    if "priority" not in body:
+                        self._send_json({"error": "priority required (P0..P3 or 0..3)"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    with FleetDB(cfg.db_path) as db:
+                        res = set_task_priority(db, task_id, body.get("priority"))
                     _invalidate_state_cache()
                     self._send_json({"ok": True, "result": res})
                     return
@@ -1041,6 +1145,217 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                         res = cleanup_subtasks(cfg, db, client, task_id=task_id, all_done=all_done)
                     _invalidate_state_cache()
                     self._send_json({"ok": True, "cleaned": res})
+                    return
+
+                if parsed.path == "/api/repo/save":
+                    raw_env = body.get("env")
+                    env_map: dict[str, str] = {}
+                    if isinstance(raw_env, dict):
+                        env_map = {str(k).strip(): str(v) for k, v in raw_env.items() if str(k).strip()}
+                    elif isinstance(raw_env, str):
+                        for ln in raw_env.splitlines():
+                            s = ln.strip()
+                            if not s or s.startswith("#") or "=" not in s:
+                                continue
+                            ek, ev = s.split("=", 1)
+                            if ek.strip():
+                                env_map[ek.strip()] = ev.strip()
+                    saved_repo = upsert_repo_in_config(
+                        cfg,
+                        name=str(body.get("name") or "").strip(),
+                        path=str(body.get("path") or "").strip(),
+                        default_base=str(body.get("default_base") or "main").strip(),
+                        agents_md=str(body.get("agents_md") or "").strip(),
+                        repo_check_cmd=str(body.get("repo_check_cmd") or "").strip(),
+                        build_hint=str(body.get("build_hint") or "").strip(),
+                        env=env_map,
+                        original_name=str(body.get("original_name") or "").strip(),
+                    )
+                    with FleetDB(cfg.db_path) as db:
+                        db.add_event("repo_saved", f"Saved managed repo '{saved_repo.name}' ({saved_repo.path})")
+                    _invalidate_state_cache()
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "repo": {
+                                "name": saved_repo.name,
+                                "path": str(saved_repo.path),
+                                "exists": saved_repo.path.exists(),
+                                "default_base": saved_repo.default_base,
+                                "agents_md": saved_repo.agents_md,
+                                "repo_check_cmd": saved_repo.repo_check_cmd,
+                                "build_hint": saved_repo.build_hint,
+                                "env": dict(saved_repo.env),
+                            },
+                        }
+                    )
+                    return
+
+                if parsed.path == "/api/repo/delete":
+                    repo_name = str(body.get("name") or "").strip()
+                    if not repo_name:
+                        self._send_json({"error": "name required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    removed = remove_repo_from_config(cfg, repo_name)
+                    if not removed:
+                        self._send_json({"error": f"Repo not found: {repo_name}"}, status=HTTPStatus.NOT_FOUND)
+                        return
+                    with FleetDB(cfg.db_path) as db:
+                        db.add_event("repo_removed", f"Removed repo '{repo_name}' from config.toml")
+                    _invalidate_state_cache()
+                    self._send_json({"ok": True, "deleted": repo_name})
+                    return
+
+                if parsed.path == "/api/context/save":
+                    original_id = str(body.get("original_id") or "").strip()
+                    saved_doc = save_context(cfg.contexts_dir, body, original_id=original_id)
+                    with FleetDB(cfg.db_path) as db:
+                        db.add_event(
+                            "context_saved",
+                            f"Saved {saved_doc.layer} context '{saved_doc.id}' ({saved_doc.title})",
+                        )
+                    self._send_json({"ok": True, "context": saved_doc.to_dict()})
+                    return
+
+                if parsed.path == "/api/context/delete":
+                    cid = str(body.get("id") or "").strip()
+                    if not cid:
+                        self._send_json({"error": "id required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    deleted = delete_context(cfg.contexts_dir, cid)
+                    if not deleted:
+                        self._send_json({"error": f"Context not found: {cid}"}, status=HTTPStatus.NOT_FOUND)
+                        return
+                    with FleetDB(cfg.db_path) as db:
+                        db.add_event("context_deleted", f"Deleted context '{cid}'")
+                    self._send_json({"ok": True, "deleted": cid})
+                    return
+
+                if parsed.path == "/api/context/preview":
+                    role = str(body.get("role") or "planner").strip().lower()
+                    repo_arg = str(body.get("repo") or ("CROSS" if role == "planner" else "")).strip()
+                    title_arg = str(body.get("title") or "").strip()
+                    desc_arg = str(body.get("description") or "").strip()
+                    raw_ws = body.get("write_scope") or []
+                    ws_list = (
+                        [str(x).strip() for x in raw_ws if str(x).strip()]
+                        if isinstance(raw_ws, list)
+                        else [x.strip() for x in re.split(r"[\n,]+", str(raw_ws)) if x.strip()]
+                    )
+                    raw_mods = body.get("modules") or []
+                    mods_list = (
+                        [str(x).strip() for x in raw_mods if str(x).strip()]
+                        if isinstance(raw_mods, list)
+                        else [x.strip() for x in re.split(r"[\n,]+", str(raw_mods)) if x.strip()]
+                    )
+                    if role == "worker":
+                        bundle = build_worker_context_bundle(
+                            cfg.contexts_dir,
+                            repo=repo_arg,
+                            write_scope=ws_list,
+                            declared_modules=mods_list,
+                            title=title_arg,
+                            prompt_text=desc_arg,
+                        )
+                    else:
+                        role = "planner"
+                        bundle = build_planner_context_bundle(
+                            cfg.contexts_dir,
+                            task_repo=repo_arg or "CROSS",
+                            title=title_arg,
+                            description=desc_arg,
+                            explicit_modules=mods_list,
+                        )
+                    self._send_json({"ok": True, "role": role, **bundle})
+                    return
+
+                if parsed.path == "/api/subtask/test-plan":
+                    subtask_id = str(body.get("subtask_id") or "").strip()
+                    if not subtask_id:
+                        self._send_json({"error": "subtask_id required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    raw_tcs = body.get("test_cases")
+                    if not isinstance(raw_tcs, list) or not raw_tcs:
+                        self._send_json({"error": "test_cases must be a non-empty list"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    trigger_rev = body.get("trigger_review")
+                    with FleetDB(cfg.db_path) as db:
+                        res = submit_test_plan(
+                            cfg,
+                            db,
+                            client,
+                            subtask_id=subtask_id,
+                            test_cases=raw_tcs,
+                            source=str(body.get("source") or "worker"),
+                            trigger_review=None if trigger_rev is None else bool(trigger_rev),
+                        )
+                    _invalidate_state_cache()
+                    self._send_json({"ok": True, "result": res})
+                    return
+
+                if parsed.path == "/api/subtask/test-review":
+                    subtask_id = str(body.get("subtask_id") or "").strip()
+                    st = str(body.get("status") or "").strip()
+                    if not subtask_id or not st:
+                        self._send_json({"error": "subtask_id and status required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    with FleetDB(cfg.db_path) as db:
+                        res = record_test_review(
+                            cfg,
+                            db,
+                            client,
+                            subtask_id=subtask_id,
+                            status=st,
+                            comment=str(body.get("comment") or ""),
+                            add_tests=body.get("add_tests") if isinstance(body.get("add_tests"), list) else None,
+                            close_reviewer=bool(body.get("close_reviewer", True)),
+                        )
+                    _invalidate_state_cache()
+                    self._send_json({"ok": True, "result": res})
+                    return
+
+                if parsed.path == "/api/subtask/trigger-review":
+                    subtask_id = str(body.get("subtask_id") or "").strip()
+                    if not subtask_id:
+                        self._send_json({"error": "subtask_id required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    with FleetDB(cfg.db_path) as db:
+                        res = spawn_test_reviewer(
+                            cfg,
+                            db,
+                            client,
+                            subtask_id,
+                            profile_name=str(body.get("profile") or ""),
+                        )
+                    _invalidate_state_cache()
+                    self._send_json({"ok": True, "result": res})
+                    return
+
+                if parsed.path == "/api/subtask/correct":
+                    subtask_id = str(body.get("subtask_id") or "").strip()
+                    if not subtask_id:
+                        self._send_json({"error": "subtask_id required"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    raw_add = body.get("add_tests")
+                    raw_tcs = body.get("test_cases")
+                    raw_ws = body.get("write_scope")
+                    raw_mods = body.get("modules")
+                    with FleetDB(cfg.db_path) as db:
+                        res = correct_subtask(
+                            cfg,
+                            db,
+                            client,
+                            subtask_id=subtask_id,
+                            message=str(body.get("message") or ""),
+                            add_tests=raw_add if isinstance(raw_add, list) else None,
+                            test_cases=raw_tcs if isinstance(raw_tcs, list) else None,
+                            scope_summary=str(body.get("scope_summary") or ""),
+                            write_scope=raw_ws if isinstance(raw_ws, list) else None,
+                            modules=raw_mods if isinstance(raw_mods, list) else None,
+                            deliver=bool(body.get("deliver", True)),
+                        )
+                    _invalidate_state_cache()
+                    self._send_json({"ok": True, "result": res})
                     return
 
                 self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)

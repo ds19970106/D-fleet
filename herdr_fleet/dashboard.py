@@ -318,7 +318,7 @@ def format_statusline(view: FleetView) -> str:
     if view.host_resources and not view.host_resources.admitted:
         counts_str += " !GUARD"
 
-    active_tasks = [t for t in view.tasks if t["status"] not in ("done", "cancelled")]
+    active_tasks = [t for t in view.tasks if t["status"] not in ("done", "cancelled", "paused")]
     if not active_tasks:
         return f"{counts_str} | 0 tasks"
 
@@ -356,13 +356,14 @@ def format_status_table(view: FleetView) -> str:
     if not view.tasks:
         lines.append("  (No tasks yet. Publish one with: herdr-fleet submit --repo core-app --title '...' '需求')")
     else:
-        lines.append(f"  {'ID':<6} {'REPO':<13} {'STATUS':<10} {'AGENTS':<8} {'SUBTASKS (D/R/B/T)':<20} {'TITLE'}")
-        lines.append("  " + "-" * 86)
+        lines.append(f"  {'ID':<6} {'PRIO':<5} {'REPO':<13} {'STATUS':<10} {'AGENTS':<8} {'SUBTASKS (D/R/B/T)':<20} {'TITLE'}")
+        lines.append("  " + "-" * 92)
         for t in view.tasks[:15]:
             c = t["counts"]
             prog = f"{c['done']}/{c['running']}/{c['blocked']}/{c['total']}"
+            prio_lbl = t.get("priority_label") or f"P{int(t.get('priority', 2))}"
             lines.append(
-                f"  {t['id']:<6} {t['repo']:<13} {t['status']:<10} "
+                f"  {t['id']:<6} {prio_lbl:<5} {t['repo']:<13} {t['status']:<10} "
                 f"{t['assigned_agents']:<8} {prog:<20} {_truncate(t['title'], 36)}"
             )
     lines.append("")

@@ -1005,6 +1005,24 @@
     .p-think-lite { background: var(--teal-soft); color: var(--teal); }
     .p-fast-exec { background: var(--exec-soft); color: var(--exec); }
     .p-repo { background: #f0f3f7; color: #3a4c63; font-family: var(--mono); font-size: 11px; }
+    .prio-select {
+      appearance: none;
+      -webkit-appearance: none;
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      cursor: pointer;
+      outline: none;
+      transition: all 0.14s ease;
+    }
+    .prio-select.prio-0 { background: var(--coral-soft); color: var(--coral); border-color: rgba(207, 53, 46, 0.28); }
+    .prio-select.prio-1 { background: var(--amber-soft); color: var(--amber); border-color: rgba(184, 109, 10, 0.28); }
+    .prio-select.prio-2 { background: #eff2f5; color: var(--ink-2); border-color: var(--line); }
+    .prio-select.prio-3 { background: #f4f6f5; color: var(--ink-3); border-color: var(--line); }
+    .prio-select:hover { filter: brightness(0.96); }
 
     /* Filter Pills */
     .filter-bar {
@@ -1575,6 +1593,230 @@
       opacity: 1;
       transform: translate(-50%, 0);
     }
+
+    /* Context Hub & Subtask Test Inspector */
+    .ctx-layout {
+      display: grid;
+      grid-template-columns: 320px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .ctx-layout { grid-template-columns: 1fr; }
+    }
+    .ctx-sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px;
+      border-right: 1px solid var(--line);
+    }
+    @media (max-width: 960px) {
+      .ctx-sidebar { border-right: none; border-bottom: 1px solid var(--line); }
+    }
+    .ctx-group-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-3);
+      margin: 6px 2px 2px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .ctx-item {
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--surface-soft);
+      cursor: pointer;
+      transition: all 0.14s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .ctx-item:hover {
+      background: var(--surface-hover);
+      border-color: var(--line-strong);
+    }
+    .ctx-item.active {
+      background: var(--sky-soft);
+      border-color: rgba(30, 94, 201, 0.35);
+      box-shadow: 0 2px 10px -6px rgba(30, 94, 201, 0.35);
+    }
+    .ctx-item.disabled { opacity: 0.58; }
+    .ctx-item-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ctx-item-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ctx-item-sub {
+      font-size: 11.5px;
+      color: var(--ink-2);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .ctx-editor {
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .ctx-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .ctx-grid-3 {
+      display: grid;
+      grid-template-columns: 1fr 1fr 110px;
+      gap: 10px;
+    }
+    @media (max-width: 720px) {
+      .ctx-grid-2, .ctx-grid-3 { grid-template-columns: 1fr; }
+    }
+    .ctx-repo-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 8px 10px;
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      background: var(--surface-soft);
+    }
+    .ctx-repo-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-family: var(--mono);
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      cursor: pointer;
+      user-select: none;
+    }
+    .ctx-repo-chip input { width: auto; margin: 0; }
+    .ctx-preview-box {
+      margin-top: 4px;
+      padding: 14px;
+      border-radius: 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .ctx-preview-out {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      max-height: 260px;
+      overflow-y: auto;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      color: var(--ink);
+    }
+    .scope-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line-strong);
+      color: var(--ink-2);
+    }
+    .scope-chip.mod {
+      background: var(--iris-soft);
+      border-color: rgba(86, 70, 198, 0.25);
+      color: var(--iris);
+      cursor: pointer;
+    }
+    .scope-chip.global {
+      background: var(--emerald-soft);
+      border-color: rgba(19, 122, 71, 0.25);
+      color: var(--emerald);
+      cursor: pointer;
+    }
+    .tc-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tc-card {
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .tc-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .tc-detail {
+      font-size: 12px;
+      color: var(--ink-2);
+      line-height: 1.45;
+    }
+    .review-banner {
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-soft);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .review-banner.approved {
+      background: var(--emerald-soft);
+      border-color: rgba(19, 122, 71, 0.28);
+      color: var(--emerald);
+    }
+    .review-banner.needs_revision {
+      background: var(--coral-soft);
+      border-color: rgba(207, 53, 46, 0.3);
+      color: var(--coral);
+    }
+    .review-banner.pending {
+      background: var(--amber-soft);
+      border-color: rgba(178, 98, 8, 0.28);
+      color: var(--amber);
+    }
+    .violation-box {
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--coral-soft);
+      border: 1px solid rgba(207, 53, 46, 0.28);
+      color: var(--coral);
+      font-size: 12px;
+    }
   </style>
 </head>
 <body>
@@ -1598,6 +1840,7 @@
 
       <nav class="seg-nav" aria-label="视图切换">
         <button class="seg-btn active" data-tab="overview" onclick="switchTab('overview')">实时总览</button>
+        <button class="seg-btn" data-tab="contexts" onclick="switchTab('contexts')">上下文库</button>
         <button class="seg-btn" data-tab="digest" onclick="switchTab('digest')">成果汇报</button>
         <button class="seg-btn" data-tab="events" onclick="switchTab('events')">调度动态</button>
         <button class="seg-btn" data-tab="repos" onclick="switchTab('repos')">多仓矩阵</button>
@@ -1789,10 +2032,159 @@
         <div class="panel-head">
           <div>
             <div class="panel-title">多仓并行矩阵</div>
-            <div class="panel-sub">已纳管的本地 Git 仓库（支持跨仓并行与共享构建缓存）</div>
+            <div class="panel-sub">管理纳入调度的本地仓库（增删即时写入 config.toml 并热生效，移出不会删除本地代码目录）</div>
           </div>
+          <button class="btn xs primary" onclick="openRepoModal()">+ 添加仓库</button>
         </div>
         <div id="repoGrid" class="repo-grid"></div>
+      </div>
+    </section>
+
+    <!-- Tab 5: Context Hub -->
+    <section id="tab-contexts" class="tab-panel">
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">全局与模块纲领上下文库（Context Hub）</div>
+            <div class="panel-sub">
+              以 AI 优化的 Markdown 格式持久化在 <code id="ctxDirHint">~/.config/herdr-fleet/contexts/</code>，拆分任务（Planner）与派发子 Agent（Worker）时按模块自动注入
+            </div>
+          </div>
+          <div style="display:flex; gap:7px; flex-wrap:wrap;">
+            <button class="btn xs" onclick="toggleContextPreview()">注入模拟预览</button>
+            <button class="btn xs emerald" onclick="startNewContext('global')">+ 新建全局纲领</button>
+            <button class="btn xs primary" onclick="startNewContext('module')">+ 新建模块上下文</button>
+          </div>
+        </div>
+
+        <div class="ctx-layout">
+          <div class="ctx-sidebar">
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input id="ctxSearch" class="search-input" style="width:100%;" type="search" placeholder="搜索上下文 / 仓库 / 关键词..." oninput="renderContextList()" />
+            </div>
+            <div class="filter-bar">
+              <span class="chip-filter active" data-ctx-filter="all" onclick="setCtxLayerFilter('all')">全部</span>
+              <span class="chip-filter" data-ctx-filter="global" onclick="setCtxLayerFilter('global')">全局纲领</span>
+              <span class="chip-filter" data-ctx-filter="module" onclick="setCtxLayerFilter('module')">业务模块</span>
+            </div>
+            <div id="ctxList" style="display:flex; flex-direction:column; gap:7px; max-height:640px; overflow-y:auto;"></div>
+          </div>
+
+          <div class="ctx-editor">
+            <div class="ctx-grid-2">
+              <div class="field">
+                <label>标题（显示名）</label>
+                <input id="ctxTitle" type="text" placeholder="例如：后端服务架构与运行环境边界" />
+              </div>
+              <div class="field">
+                <label>模块 ID（Slug，英文/数字/连字符，保存为同名 .md）</label>
+                <input id="ctxId" type="text" style="font-family:var(--mono);" placeholder="例如：backend-architecture" />
+              </div>
+            </div>
+
+            <div class="ctx-grid-3">
+              <div class="field">
+                <label>层级（Layer）</label>
+                <select id="ctxLayer" onchange="onCtxLayerChange()">
+                  <option value="module">module · 业务模块（按需自动匹配注入）</option>
+                  <option value="global">global · 全局纲领（所有 Planner 与子 Agent 必注）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>注入范围（Inject To）</label>
+                <select id="ctxInjectTo">
+                  <option value="both">both · 任务拆解 (Planner) + 子 Agent (Worker)</option>
+                  <option value="planner">planner · 仅任务拆解与测试用例验收</option>
+                  <option value="worker">worker · 仅子 Agent 编码执行</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>优先级</label>
+                <input id="ctxPriority" type="number" value="50" min="1" max="999" title="数值越小越靠前注入" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label>一句话摘要（Planner 模块索引目录必读，用于判断该模块管什么）</label>
+              <input id="ctxSummary" type="text" placeholder="例如：定义控制面服务与隔离执行运行时之间的职责划分红线" />
+            </div>
+
+            <div id="ctxModuleRules">
+              <div class="field" style="margin-bottom:10px;">
+                <label>关联仓库（勾选后，拆解或执行对应仓库子任务时自动命中）</label>
+                <div id="ctxRepoChecks" class="ctx-repo-checks"></div>
+              </div>
+              <div class="ctx-grid-2">
+                <div class="field">
+                  <label>路径模式（可选，逗号或换行分隔，如 crates/sandbox/**）</label>
+                  <input id="ctxPaths" type="text" style="font-family:var(--mono);" placeholder="留空表示匹配整个关联仓库，或填 crates/api/**" />
+                </div>
+                <div class="field">
+                  <label>触发关键词（可选，逗号分隔，需求描述命中即自动注入）</label>
+                  <input id="ctxKeywords" type="text" placeholder="例如：backend, sandbox, runtime, api, 后端" />
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <label style="margin:0;">纲领正文（AI 优化 Markdown）</label>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:600; color:var(--ink-2); cursor:pointer; margin:0;">
+                    <input id="ctxEnabled" type="checkbox" checked style="width:auto; margin:0;" />
+                    启用注入
+                  </label>
+                  <button type="button" class="btn xs ghost" onclick="insertAiRuleTemplate()">插入规范模板</button>
+                </div>
+              </div>
+              <textarea id="ctxContent" style="min-height:240px; font-family:var(--mono); font-size:12.5px; line-height:1.55;" placeholder="用简洁明确的条目写清架构边界、DO / DON'T 红线与模块分工..."></textarea>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <span id="ctxFileHint" style="font-family:var(--mono); font-size:11px; color:var(--ink-3);"></span>
+              <div style="display:flex; gap:8px;">
+                <button id="ctxDeleteBtn" type="button" class="btn ghost-danger" onclick="deleteCurrentContext()">删除</button>
+                <button type="button" class="btn primary" onclick="saveCurrentContext()">保存上下文</button>
+              </div>
+            </div>
+
+            <div id="ctxPreviewPanel" class="ctx-preview-box" style="display:none;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong style="font-size:12.5px;">模拟注入预览（验证 Planner / Worker 会拿到哪些模块）</strong>
+                <button type="button" class="btn xs primary" onclick="runContextPreview()">运行模拟</button>
+              </div>
+              <div class="ctx-grid-3">
+                <div class="field">
+                  <label>目标角色</label>
+                  <select id="pvRole">
+                    <option value="planner">Planner（任务拆解 / 验收）</option>
+                    <option value="worker">Worker（子 Agent 执行）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>模拟仓库</label>
+                  <select id="pvRepo"></select>
+                </div>
+                <div class="field">
+                  <label>指定模块(可选)</label>
+                  <input id="pvModules" type="text" placeholder="backend-architecture" />
+                </div>
+              </div>
+              <div class="ctx-grid-2">
+                <div class="field">
+                  <label>模拟需求 / 子任务描述</label>
+                  <input id="pvDesc" type="text" placeholder="例如：改造后端执行链路，区分控制面与隔离运行时职责" />
+                </div>
+                <div class="field">
+                  <label>模拟 Write Scope（Worker 用，逗号分隔）</label>
+                  <input id="pvScope" type="text" style="font-family:var(--mono);" placeholder="crates/runtime/src/runner.rs" />
+                </div>
+              </div>
+              <div id="pvBadges" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+              <div id="pvOutput" class="ctx-preview-out">点击「运行模拟」查看实际注入的完整上下文 Prompt...</div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -1816,6 +2208,15 @@
           <label>作用范围（跨多仓默认选 CROSS）</label>
           <select id="fRepo">
             <option value="CROSS">CROSS · 跨多仓库自动并行拆分</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>调度优先级（资源受限、排队或写集竞争时高优先任务优先获得槽位）</label>
+          <select id="fPriority">
+            <option value="0">P0 · 紧急（最高优先，抢先获得 Planner 与执行槽位）</option>
+            <option value="1">P1 · 高优先</option>
+            <option value="2" selected>P2 · 普通（默认）</option>
+            <option value="3">P3 · 低优先（空闲时后台推进）</option>
           </select>
         </div>
         <div class="field">
@@ -2067,6 +2468,75 @@
     </div>
   </div>
 
+  <!-- Subtask Scope, Context & Test Cases Inspector Modal -->
+  <div id="subtaskModal" class="modal-backdrop" onclick="if (event.target === this) closeSubtaskModal()">
+    <div class="modal" style="max-width:780px; width:94vw;">
+      <div class="panel-head" style="border-bottom:1px solid var(--line);">
+        <div style="min-width:0;">
+          <div id="stModalTitle" class="panel-title">子任务范围与测试用例</div>
+          <div id="stModalSub" class="panel-sub">查看模块边界、已注入纲领上下文、测试用例验收结果并随时纠偏</div>
+        </div>
+        <button class="btn ghost xs" onclick="closeSubtaskModal()">✕</button>
+      </div>
+      <div id="stModalBody" class="modal-body" style="max-height:76vh; overflow-y:auto; display:flex; flex-direction:column; gap:14px;">
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeSubtaskModal()">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Repo Modal -->
+  <div id="repoModal" class="modal-backdrop" onclick="if (event.target === this) closeRepoModal()">
+    <div class="modal" style="max-width:560px;">
+      <div class="panel-head" style="border-bottom:1px solid var(--line);">
+        <div>
+          <div id="repoModalTitle" class="panel-title">添加纳管仓库</div>
+          <div class="panel-sub">保存到 ~/.config/herdr-fleet/config.toml 并即时热生效</div>
+        </div>
+        <button class="btn ghost xs" onclick="closeRepoModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="ctx-grid-2">
+          <div class="field">
+            <label>仓库名称（唯一标识）</label>
+            <input id="rName" type="text" style="font-family:var(--mono);" placeholder="例如：my_service" />
+          </div>
+          <div class="field">
+            <label>默认基线分支</label>
+            <input id="rBase" type="text" style="font-family:var(--mono);" value="main" placeholder="main" />
+          </div>
+        </div>
+        <div class="field">
+          <label>本地路径（支持 ~/）</label>
+          <input id="rPath" type="text" style="font-family:var(--mono);" placeholder="~/workspace/my_service" />
+        </div>
+        <div class="ctx-grid-2">
+          <div class="field">
+            <label>AGENTS.md 路径（可选）</label>
+            <input id="rAgentsMd" type="text" style="font-family:var(--mono);" placeholder="~/workspace/my_service/AGENTS.md" />
+          </div>
+          <div class="field">
+            <label>提交前检查命令（可选）</label>
+            <input id="rCheckCmd" type="text" style="font-family:var(--mono);" placeholder="例如：python3 tools/repo_check/check.py --staged" />
+          </div>
+        </div>
+        <div class="field">
+          <label>构建与锁提示 build_hint（可选）</label>
+          <input id="rBuildHint" type="text" placeholder="例如：所有构建/单测请通过 herdr-fleet build-lock <REPO> -- <cmd> 串行执行" />
+        </div>
+        <div class="field">
+          <label>专属环境变量（可选，每行 KEY=VALUE）</label>
+          <textarea id="rEnv" style="min-height:64px; font-family:var(--mono); font-size:12px;" placeholder="CARGO_TARGET_DIR=~/workspace/my_service/target"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeRepoModal()">取消</button>
+        <button id="repoSaveBtn" class="btn primary" onclick="submitRepoSave()">保存并生效</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -2115,6 +2585,13 @@
     let readerActiveDeliverable = null;
     let readerRawMode = false;
     let lastProfilesSig = "";
+    let contextsData = [];
+    let contextsRepos = [];
+    let ctxLayerFilter = "all";
+    let editingContextId = "";
+    let editingRepoOriginalName = "";
+    let lastReposSig = "";
+    let inspectingSubtaskKey = null; // { taskId, subtaskId }
     const draftFiles = { submit: [], send: [], followup: [] }; // [{ path, name, size }]
 
     function genRequestId() {
@@ -2281,6 +2758,9 @@
     function switchTab(name) {
       document.querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
       document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `tab-${name}`));
+      if (name === "contexts") {
+        fetchContexts();
+      }
     }
 
     function setAgentFilter(f) {
@@ -2552,6 +3032,21 @@
       }
     }
 
+    function formatAlertReasonHtml(rawReason) {
+      const txt = String(rawReason || "").trim();
+      const m = txt.match(/^范围越界[:：]\s*(?:需改|需修改)\s*([^；;—\n]+?)\s*(?:[；;—]+\s*(?:原因[:：]\s*)?(.+))?$/);
+      if (m) {
+        const files = m[1].trim();
+        const what = (m[2] || "").trim();
+        return `<span class="pill p-failed" style="font-size:10px; padding:1px 6px; margin-right:5px;">范围越界</span><strong style="font-family:var(--mono); font-size:11.5px;">需改 ${esc(files)}</strong>${what ? ` · ${esc(what)}` : ""}`;
+      }
+      if (txt.startsWith("范围越界")) {
+        const rest = txt.replace(/^范围越界[:：]?\s*/, "");
+        return `<span class="pill p-failed" style="font-size:10px; padding:1px 6px; margin-right:5px;">范围越界</span>${esc(rest || txt)}`;
+      }
+      return esc(txt);
+    }
+
     function renderAlerts() {
       const box = document.getElementById("alertBanner");
       const alerts = (state && state.alerts) ? state.alerts : [];
@@ -2573,7 +3068,7 @@
                 <span class="pill p-${esc(al.kind)}">${esc(STATUS_CN[al.kind] || al.kind)}</span>
                 <strong style="font-family:var(--mono);">${esc(al.subtask_id)}</strong>
                 <span class="pill ${modelClass(al.model)}">${esc(al.model)}</span>
-                <span class="alert-reason">${esc(al.reason)}</span>
+                <span class="alert-reason">${formatAlertReasonHtml(al.reason)}</span>
               </div>
               <div style="display:flex; gap:6px; flex-shrink:0;">
                 ${al.can_resume ? `<button class="btn xs primary" onclick="resumeSubtask('${esc(al.subtask_id)}')">一键续跑</button>` : ""}
@@ -2616,7 +3111,7 @@
               return `
                 <div class="task-alert-row">
                   <span style="min-width:0; word-break:break-word;">
-                    <strong style="font-family:var(--mono);">${esc(sub.id)}</strong>：${esc(reason)}
+                    <strong style="font-family:var(--mono);">${esc(sub.id)}</strong>：${formatAlertReasonHtml(reason)}
                   </span>
                   <span style="display:flex; gap:5px; flex-shrink:0;">
                     ${canResume ? `<button class="btn xs primary" onclick="resumeSubtask('${esc(sub.id)}')">续跑</button>` : ""}
@@ -2637,18 +3132,46 @@
               const subStatus = sub.stalled ? "stalled" : sub.status;
               const alertTxt = sub.alert_reason || "";
               const canResume = Boolean((sub.stalled || sub.status === "blocked") && sub.agent_name && sub.herdr_status !== "exited" && !(sub.waiting_on || []).length);
+              const canFocusTerm = Boolean((sub.pane_id || sub.agent_name) && !["cleaned", "exited", "unassigned"].includes(sub.herdr_status || ""));
+              const tcs = sub.test_cases || [];
+              const passCnt = tcs.filter(tc => tc.status === "pass").length;
+              const failCnt = tcs.filter(tc => tc.status === "fail").length;
+              const revSt = sub.test_review_status || "";
+              const viols = sub.scope_violations || [];
+              const mods = sub.modules || [];
+              const isCoreTask = !sub.subtask_kind || sub.subtask_kind === "task";
+              const isDone = sub.status === "done";
+              let tcBadge = "";
+              if (tcs.length) {
+                const tcCls = failCnt > 0 ? "p-failed" : (passCnt === tcs.length ? "p-working" : "p-idle");
+                tcBadge = `<span class="pill ${tcCls}" style="font-size:10px; padding:1px 6px;" title="已通过 / 总测试用例数">用例 ${passCnt}/${tcs.length}</span>`;
+              }
+              let revBadge = "";
+              if (revSt === "approved") revBadge = `<span class="pill p-working" style="font-size:10px; padding:1px 6px;" title="全量上下文验收通过">验收✓</span>`;
+              else if (!isDone && revSt === "needs_revision") revBadge = `<span class="pill p-failed" style="font-size:10px; padding:1px 6px;" title="${esc(sub.test_review_summary || '测试用例需修订')}">需纠偏</span>`;
+              else if (!isDone && revSt === "pending") revBadge = `<span class="pill p-idle" style="font-size:10px; padding:1px 6px;">验收中</span>`;
+              const showViol = sub.status === "blocked" && viols.length > 0;
+              const violBadge = showViol
+                ? `<span class="pill p-failed" style="font-size:10px; padding:1px 6px;" title="范围越界：${esc(viols.join(', '))}">越界 ${viols.length}</span>`
+                : "";
+              const isRowAlert = !isDone && Boolean(alertTxt || showViol || revSt === "needs_revision");
               return `
-                <div class="sub-item" style="${alertTxt ? 'background:#fff7f6; border-color:rgba(207,53,46,0.2);' : ''}">
+                <div class="sub-item" style="${isRowAlert ? 'background:#fff7f6; border-color:rgba(207,53,46,0.2);' : ''}">
                   <div class="sub-left">
                     <span class="pill p-${esc(subStatus)}">${esc(STATUS_CN[subStatus] || subStatus)}</span>
                     ${sub.subtask_kind === "followup" ? `<span class="pill p-followup_working" style="font-size:10px; padding:1px 6px;">衍生</span>` : ""}
                     ${sub.subtask_kind === "merge_push" ? `<span class="pill p-done" style="font-size:10px; padding:1px 6px;">合并推送</span>` : ""}
+                    ${sub.subtask_kind === "test_review" ? `<span class="pill p-think-pro" style="font-size:10px; padding:1px 6px;">用例验收</span>` : ""}
                     <span style="font-family:var(--mono); font-size:11.5px; color:var(--ink-3)">${esc(sub.id)}</span>
                     <span class="pill p-repo">${esc(sub.repo)}</span>
+                    ${mods.slice(0, 2).map(m => `<span class="pill p-architect" style="font-size:10px; padding:1px 6px;" title="归属业务模块">${esc(m)}</span>`).join("")}
                     <span class="pill ${modelClass(prof)}">${esc(prof)}</span>
-                    <span class="sub-text" title="${esc(alertTxt || sub.summary || sub.title)}">${esc(sub.title)}${alertTxt ? ` — ${esc(alertTxt)}` : ""}</span>
+                    ${tcBadge}${revBadge}${violBadge}
+                    <span class="sub-text" title="${esc(alertTxt || sub.scope_summary || sub.summary || sub.title)}">${esc(sub.title)}${alertTxt ? ` — ${esc(alertTxt)}` : ""}</span>
                   </div>
                   <span style="display:flex; align-items:center; gap:6px; font-family:var(--mono); font-size:11px; color:${(wait || alertTxt) ? 'var(--coral)' : 'var(--ink-3)'}; white-space:nowrap;">
+                    ${isCoreTask ? `<button class="btn xs" onclick="openSubtaskInspector('${esc(t.id)}', '${esc(sub.id)}')">用例与范围</button>` : ""}
+                    ${canFocusTerm ? `<button class="btn xs" onclick="focusAgent('${esc(sub.agent_name || sub.pane_id)}', '${esc(sub.pane_id || '')}')" title="在 Herdr 中聚焦该子 Agent 终端">跳转终端 ↗</button>` : ""}
                     ${canResume ? `<button class="btn xs primary" onclick="resumeSubtask('${esc(sub.id)}')">续跑</button>` : ""}
                     ${esc(wait || deps || sub.agent_name || "")}
                   </span>
@@ -2670,6 +3193,17 @@
           ? "is-live-derived"
           : (isLivePush ? "is-live-push" : (isPaused ? "is-paused" : ""));
 
+        const prioNum = (t.priority !== undefined && t.priority !== null) ? Number(t.priority) : 2;
+        const showPrioSelect = t.status !== "done" && t.status !== "cancelled";
+        const prioBadgeHtml = showPrioSelect
+          ? `<select class="prio-select prio-${prioNum}" onchange="changeTaskPriority('${esc(t.id)}', Number(this.value))" title="调整任务调度优先级（P0 最高 → P3 最低）">
+              <option value="0" ${prioNum === 0 ? "selected" : ""}>P0 紧急</option>
+              <option value="1" ${prioNum === 1 ? "selected" : ""}>P1 高优</option>
+              <option value="2" ${prioNum === 2 ? "selected" : ""}>P2 普通</option>
+              <option value="3" ${prioNum === 3 ? "selected" : ""}>P3 低优</option>
+            </select>`
+          : (prioNum < 2 ? `<span class="pill ${prioNum === 0 ? "p-blocked" : "p-idle"}" style="font-family:var(--mono); font-size:10.5px;">P${prioNum}</span>` : "");
+
         return `
           <div class="task-card ${cardModClass}">
             <div class="task-top">
@@ -2677,7 +3211,8 @@
                 <span class="task-id">${esc(t.id)}</span>
                 <span class="task-name">${esc(t.title)}</span>
               </div>
-              <div style="display:flex; gap:6px; align-items:center;">
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                ${prioBadgeHtml}
                 <span class="pill p-repo">${esc(t.repo)}</span>
                 <span class="pill p-${esc(badgeStatus)}">${liveDot}${esc(STATUS_CN[badgeStatus] || badgeStatus)}</span>
               </div>
@@ -2769,14 +3304,16 @@
         const avatarFg = av.fg;
         const initials = a.role === "planner"
           ? "PL"
-          : (a.role === "followup" ? "FW" : (a.role === "merge_push" ? "MP" : av.abbr));
+          : (a.role === "followup" ? "FW" : (a.role === "merge_push" ? "MP" : (a.role === "test_review" ? "TR" : av.abbr)));
         const taskTag = a.role === "planner"
           ? `${a.task_id} 拆解中 (Planner)`
           : (a.role === "followup"
             ? `${a.subtask_id} 衍生对话`
             : (a.role === "merge_push"
               ? `${a.subtask_id} 合并推送`
-              : (a.subtask_id || a.task_id || (a.role === "coordinator" ? "总控" : "独立会话"))));
+              : (a.role === "test_review"
+                ? `${a.subtask_id} 用例验收`
+                : (a.subtask_id || a.task_id || (a.role === "coordinator" ? "总控" : "独立会话")))));
         const st = a.display_status || a.herdr_status;
         const isAlert = st === "blocked" || st === "stalled";
 
@@ -2830,25 +3367,113 @@
     function renderRepos() {
       const repos = state.repos || [];
       const grid = document.getElementById("repoGrid");
-      grid.innerHTML = repos.map(r => `
-        <div class="repo-card">
-          <div class="repo-head">
-            <span class="repo-name">${esc(r.name)}</span>
-            <span class="pill ${r.exists ? 'p-working' : 'p-failed'}">${r.exists ? '就绪' : '缺失'}</span>
+      if (!repos.length) {
+        grid.innerHTML = `<div class="empty"><div class="empty-title">暂无已纳管仓库</div><div class="empty-desc">点击右上角「+ 添加仓库」将本地 Git 仓库纳入调度。</div></div>`;
+      } else {
+        grid.innerHTML = repos.map(r => `
+          <div class="repo-card">
+            <div class="repo-head">
+              <span class="repo-name">${esc(r.name)}</span>
+              <span style="display:flex; align-items:center; gap:5px;">
+                <span class="pill ${r.exists ? 'p-working' : 'p-failed'}">${r.exists ? '就绪' : '缺失'}</span>
+                <button type="button" class="btn ghost xs" onclick="openRepoModal('${esc(r.name)}')" title="编辑仓库配置">编辑</button>
+                <button type="button" class="btn ghost-danger xs" onclick="confirmRemoveRepo('${esc(r.name)}')" title="从多仓矩阵移出（不会删除本地目录）">移出</button>
+              </span>
+            </div>
+            <div class="repo-path">${esc(r.path)} · ${esc(r.default_base)}</div>
+            <div class="repo-hint">${esc(r.build_hint || "标准隔离 worktree 调度")}</div>
           </div>
-          <div class="repo-path">${esc(r.path)} · ${esc(r.default_base)}</div>
-          <div class="repo-hint">${esc(r.build_hint || "标准隔离 worktree 调度")}</div>
-        </div>
-      `).join("");
+        `).join("");
+      }
 
-      const sel = document.getElementById("fRepo");
-      if (sel.options.length <= 1 && repos.length) {
-        repos.forEach(r => {
-          const opt = document.createElement("option");
-          opt.value = r.name;
-          opt.textContent = `${r.name} · ${r.path}`;
-          sel.appendChild(opt);
+      const sig = repos.map(r => `${r.name}:${r.path}`).join("|");
+      if (sig !== lastReposSig) {
+        lastReposSig = sig;
+        const sel = document.getElementById("fRepo");
+        if (sel) {
+          const prevVal = sel.value || "CROSS";
+          sel.innerHTML = [
+            `<option value="CROSS">CROSS · 跨多仓库自动并行拆分</option>`,
+            ...repos.map(r => `<option value="${esc(r.name)}">${esc(r.name)} · ${esc(r.path)}</option>`),
+          ].join("");
+          sel.value = (prevVal === "CROSS" || repos.some(r => r.name === prevVal)) ? prevVal : "CROSS";
+        }
+        contextsRepos = repos.map(r => r.name);
+        renderContextRepoSelectors();
+      }
+    }
+
+    function openRepoModal(repoName = "") {
+      const existing = repoName ? (state?.repos || []).find(r => r.name === repoName) : null;
+      editingRepoOriginalName = existing ? existing.name : "";
+      document.getElementById("repoModalTitle").textContent = existing ? `编辑仓库：${existing.name}` : "添加纳管仓库";
+      document.getElementById("rName").value = existing ? existing.name : "";
+      document.getElementById("rPath").value = existing ? (existing.path || "") : "";
+      document.getElementById("rBase").value = existing ? (existing.default_base || "main") : "main";
+      document.getElementById("rAgentsMd").value = existing ? (existing.agents_md || "") : "";
+      document.getElementById("rCheckCmd").value = existing ? (existing.repo_check_cmd || "") : "";
+      document.getElementById("rBuildHint").value = existing ? (existing.build_hint || "") : "";
+      const envEntries = existing && existing.env ? Object.entries(existing.env).map(([k, v]) => `${k}=${v}`).join("\n") : "";
+      document.getElementById("rEnv").value = envEntries;
+      document.getElementById("repoModal").classList.add("open");
+      document.getElementById(existing ? "rPath" : "rName").focus();
+    }
+
+    function closeRepoModal() {
+      editingRepoOriginalName = "";
+      document.getElementById("repoModal").classList.remove("open");
+    }
+
+    async function submitRepoSave() {
+      const name = document.getElementById("rName").value.trim();
+      const path = document.getElementById("rPath").value.trim();
+      if (!name || !path) {
+        showToast("请填写仓库名称与本地路径");
+        return;
+      }
+      const btn = document.getElementById("repoSaveBtn");
+      if (btn) btn.disabled = true;
+      try {
+        await apiPost("/api/repo/save", {
+          original_name: editingRepoOriginalName,
+          name,
+          path,
+          default_base: document.getElementById("rBase").value.trim() || "main",
+          agents_md: document.getElementById("rAgentsMd").value.trim(),
+          repo_check_cmd: document.getElementById("rCheckCmd").value.trim(),
+          build_hint: document.getElementById("rBuildHint").value.trim(),
+          env: document.getElementById("rEnv").value,
         });
+        closeRepoModal();
+        showToast(`已保存仓库「${name}」并即时生效`);
+        fetchState(true);
+      } catch (e) {
+        showToast(`保存仓库失败：${e.message}`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function confirmRemoveRepo(repoName) {
+      if (!confirm(`确定将仓库「${repoName}」移出多仓矩阵吗？\n（仅从 config.toml 移出纳管配置，不会删除本地磁盘上的任何代码文件）`)) {
+        return;
+      }
+      try {
+        await apiPost("/api/repo/delete", { name: repoName });
+        showToast(`已将「${repoName}」移出多仓矩阵（本地文件未改动）`);
+        fetchState(true);
+      } catch (e) {
+        showToast(`移出失败：${e.message}`);
+      }
+    }
+
+    async function changeTaskPriority(taskId, priority) {
+      try {
+        const res = await apiPost("/api/task/priority", { task_id: taskId, priority });
+        showToast(`已将 ${taskId} 调度优先级调整为 ${res.result.priority_label}`);
+        fetchState(true);
+      } catch (e) {
+        showToast(`调整优先级失败：${e.message}`);
       }
     }
 
@@ -3826,6 +4451,7 @@
       if (isSubmittingTask) return;
       const title = document.getElementById("fTitle").value.trim();
       const repo = document.getElementById("fRepo").value;
+      const priority = Number(document.getElementById("fPriority")?.value ?? 2);
       const plannerProfile = (document.getElementById("fPlannerProfile")?.value || "").trim();
       const description = document.getElementById("fDesc").value.trim();
       const attachments = draftFiles.submit.map(f => f.path);
@@ -3843,6 +4469,7 @@
         const res = await apiPost("/api/submit", {
           title,
           repo,
+          priority,
           description,
           attachments,
           mode: "planner",
@@ -3853,6 +4480,8 @@
         closeSubmitModal();
         document.getElementById("fTitle").value = "";
         document.getElementById("fDesc").value = "";
+        const prSel = document.getElementById("fPriority");
+        if (prSel) prSel.value = "2";
         const plSel = document.getElementById("fPlannerProfile");
         if (plSel) plSel.value = "";
         draftFiles.submit = [];
@@ -3922,6 +4551,442 @@
     function copyDigest() {
       navigator.clipboard?.writeText(state?.digest || "");
       showToast("已复制 Markdown 汇报");
+    }
+
+    /* ================= Context Hub Management ================= */
+    async function fetchContexts(selectId = "") {
+      try {
+        const res = await fetch(`${API_BASE}/api/contexts`, { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        contextsData = data.contexts || [];
+        contextsRepos = data.repos || (state?.repos || []).map(r => r.name);
+        const dirEl = document.getElementById("ctxDirHint");
+        if (dirEl && data.contexts_dir) dirEl.textContent = data.contexts_dir;
+        renderContextRepoSelectors();
+        renderContextList();
+        const targetId = selectId || editingContextId || (contextsData[0]?.id || "");
+        if (targetId && contextsData.some(c => c.id === targetId)) {
+          selectContextForEdit(targetId);
+        } else if (!editingContextId && !contextsData.length) {
+          startNewContext("global");
+        }
+      } catch (e) {
+        showToast(`读取上下文库失败：${e.message}`);
+      }
+    }
+
+    function setCtxLayerFilter(f) {
+      ctxLayerFilter = f;
+      document.querySelectorAll("[data-ctx-filter]").forEach(el => {
+        el.classList.toggle("active", el.dataset.ctxFilter === f);
+      });
+      renderContextList();
+    }
+
+    function renderContextRepoSelectors() {
+      const box = document.getElementById("ctxRepoChecks");
+      if (box) {
+        const checked = new Set(Array.from(box.querySelectorAll("input:checked")).map(i => i.value));
+        box.innerHTML = contextsRepos.length
+          ? contextsRepos.map(r => `
+              <label class="ctx-repo-chip">
+                <input type="checkbox" value="${esc(r)}" ${checked.has(r) ? "checked" : ""} />
+                <span>${esc(r)}</span>
+              </label>
+            `).join("")
+          : `<span style="font-size:12px; color:var(--ink-3);">暂无已配置仓库</span>`;
+      }
+      const pvRepo = document.getElementById("pvRepo");
+      if (pvRepo) {
+        const prevPv = pvRepo.value || "CROSS";
+        pvRepo.innerHTML = [
+          `<option value="CROSS">CROSS（跨仓任务）</option>`,
+          ...contextsRepos.map(r => `<option value="${esc(r)}">${esc(r)}</option>`),
+        ].join("");
+        pvRepo.value = (prevPv === "CROSS" || contextsRepos.includes(prevPv)) ? prevPv : "CROSS";
+      }
+    }
+
+    function renderContextList() {
+      const listEl = document.getElementById("ctxList");
+      if (!listEl) return;
+      const q = (document.getElementById("ctxSearch")?.value || "").trim().toLowerCase();
+      let items = contextsData.slice();
+      if (ctxLayerFilter !== "all") items = items.filter(c => c.layer === ctxLayerFilter);
+      if (q) {
+        items = items.filter(c =>
+          `${c.id} ${c.title} ${c.summary} ${(c.repos || []).join(" ")} ${(c.keywords || []).join(" ")}`.toLowerCase().includes(q)
+        );
+      }
+      if (!items.length) {
+        listEl.innerHTML = `<div class="empty" style="padding:20px 10px;"><div class="empty-title">暂无匹配上下文</div><div class="empty-desc">点击右上角按钮新建全局纲领或模块上下文。</div></div>`;
+        return;
+      }
+      const globals = items.filter(c => c.layer === "global");
+      const modules = items.filter(c => c.layer !== "global");
+      const renderCard = c => `
+        <div class="ctx-item ${c.id === editingContextId ? 'active' : ''} ${c.enabled ? '' : 'disabled'}" onclick="selectContextForEdit('${esc(c.id)}')">
+          <div class="ctx-item-head">
+            <span class="ctx-item-title">${esc(c.title)}</span>
+            <span class="pill ${c.enabled ? 'p-working' : 'p-unknown'}" style="font-size:10px; padding:1px 6px;">${c.enabled ? '启用' : '停用'}</span>
+          </div>
+          <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap; font-family:var(--mono); font-size:10.5px; color:var(--ink-3);">
+            <span>${esc(c.id)}</span>
+            <span>· p${c.priority}</span>
+            ${(c.repos || []).slice(0, 3).map(r => `<span class="pill p-repo" style="font-size:9.5px; padding:0 5px;">${esc(r)}</span>`).join("")}
+            ${(c.repos || []).length > 3 ? `<span>+${c.repos.length - 3}</span>` : ""}
+          </div>
+          ${c.summary ? `<div class="ctx-item-sub">${esc(c.summary)}</div>` : ""}
+        </div>
+      `;
+      let html = "";
+      if (globals.length) {
+        html += `<div class="ctx-group-title"><span>全局纲领 (Global)</span><span>${globals.length}</span></div>`;
+        html += globals.map(renderCard).join("");
+      }
+      if (modules.length) {
+        html += `<div class="ctx-group-title"><span>业务模块 (Modules)</span><span>${modules.length}</span></div>`;
+        html += modules.map(renderCard).join("");
+      }
+      listEl.innerHTML = html;
+    }
+
+    function onCtxLayerChange() {
+      const layer = document.getElementById("ctxLayer")?.value || "module";
+      const rules = document.getElementById("ctxModuleRules");
+      if (rules) rules.style.display = layer === "global" ? "none" : "block";
+    }
+
+    function selectContextForEdit(id) {
+      const doc = contextsData.find(c => c.id === id);
+      if (!doc) return;
+      editingContextId = doc.id;
+      document.getElementById("ctxId").value = doc.id || "";
+      document.getElementById("ctxTitle").value = doc.title || "";
+      document.getElementById("ctxLayer").value = doc.layer || "module";
+      document.getElementById("ctxInjectTo").value = doc.inject_to || "both";
+      document.getElementById("ctxPriority").value = doc.priority ?? 50;
+      document.getElementById("ctxSummary").value = doc.summary || "";
+      document.getElementById("ctxPaths").value = (doc.path_patterns || []).join(", ");
+      document.getElementById("ctxKeywords").value = (doc.keywords || []).join(", ");
+      document.getElementById("ctxContent").value = doc.content || "";
+      document.getElementById("ctxEnabled").checked = doc.enabled !== false;
+      const repoSet = new Set(doc.repos || []);
+      document.querySelectorAll("#ctxRepoChecks input[type='checkbox']").forEach(cb => {
+        cb.checked = repoSet.has(cb.value);
+      });
+      document.getElementById("ctxFileHint").textContent = doc.file_path ? `文件：${doc.file_path}` : "";
+      document.getElementById("ctxDeleteBtn").style.display = "inline-flex";
+      onCtxLayerChange();
+      renderContextList();
+    }
+
+    function startNewContext(layer = "module") {
+      editingContextId = "";
+      document.getElementById("ctxId").value = "";
+      document.getElementById("ctxTitle").value = "";
+      document.getElementById("ctxLayer").value = layer;
+      document.getElementById("ctxInjectTo").value = "both";
+      document.getElementById("ctxPriority").value = layer === "global" ? 15 : 50;
+      document.getElementById("ctxSummary").value = "";
+      document.getElementById("ctxPaths").value = "";
+      document.getElementById("ctxKeywords").value = "";
+      document.getElementById("ctxContent").value = "";
+      document.getElementById("ctxEnabled").checked = true;
+      document.querySelectorAll("#ctxRepoChecks input[type='checkbox']").forEach(cb => { cb.checked = false; });
+      document.getElementById("ctxFileHint").textContent = "新建未保存";
+      document.getElementById("ctxDeleteBtn").style.display = "none";
+      onCtxLayerChange();
+      renderContextList();
+      document.getElementById("ctxTitle").focus();
+    }
+
+    function insertAiRuleTemplate() {
+      const ta = document.getElementById("ctxContent");
+      const tmpl = [
+        "## 职责边界（Scope & Boundaries）",
+        "- 负责范围：",
+        "- 不负责范围（应交给其他模块）：",
+        "",
+        "## 必须遵守（Hard Rules / DO）",
+        "- 规则 1：",
+        "- 规则 2：",
+        "",
+        "## 严禁事项（Anti-Patterns / DON'T）",
+        "- 禁止：",
+        "",
+        "## 测试用例必覆项（Test Requirements）",
+        "- 涉及本模块改动时，测试用例必须验证：",
+      ].join("\n");
+      ta.value = ta.value.trim() ? `${ta.value.trim()}\n\n${tmpl}` : tmpl;
+    }
+
+    async function saveCurrentContext() {
+      const title = document.getElementById("ctxTitle").value.trim();
+      const id = document.getElementById("ctxId").value.trim() || title;
+      if (!id) {
+        showToast("请填写模块 ID 或标题");
+        return;
+      }
+      const repos = Array.from(document.querySelectorAll("#ctxRepoChecks input:checked")).map(cb => cb.value);
+      const payload = {
+        original_id: editingContextId,
+        id,
+        title: title || id,
+        layer: document.getElementById("ctxLayer").value,
+        inject_to: document.getElementById("ctxInjectTo").value,
+        priority: Number(document.getElementById("ctxPriority").value || 50),
+        summary: document.getElementById("ctxSummary").value.trim(),
+        repos,
+        path_patterns: document.getElementById("ctxPaths").value,
+        keywords: document.getElementById("ctxKeywords").value,
+        enabled: document.getElementById("ctxEnabled").checked,
+        content: document.getElementById("ctxContent").value,
+      };
+      try {
+        const res = await apiPost("/api/context/save", payload);
+        editingContextId = res.context.id;
+        showToast(`已保存上下文「${res.context.title}」(${res.context.id}.md)`);
+        await fetchContexts(res.context.id);
+      } catch (e) {
+        showToast(`保存失败：${e.message}`);
+      }
+    }
+
+    async function deleteCurrentContext() {
+      if (!editingContextId) return;
+      if (!confirm(`确定删除上下文「${editingContextId}」吗？对应的 Markdown 文件将被移除。`)) return;
+      try {
+        await apiPost("/api/context/delete", { id: editingContextId });
+        showToast(`已删除上下文 ${editingContextId}`);
+        editingContextId = "";
+        await fetchContexts();
+      } catch (e) {
+        showToast(`删除失败：${e.message}`);
+      }
+    }
+
+    function toggleContextPreview() {
+      const panel = document.getElementById("ctxPreviewPanel");
+      if (!panel) return;
+      panel.style.display = panel.style.display === "none" ? "flex" : "none";
+    }
+
+    async function runContextPreview() {
+      try {
+        const res = await apiPost("/api/context/preview", {
+          role: document.getElementById("pvRole").value,
+          repo: document.getElementById("pvRepo").value,
+          modules: document.getElementById("pvModules").value,
+          description: document.getElementById("pvDesc").value,
+          write_scope: document.getElementById("pvScope").value,
+        });
+        const badgesEl = document.getElementById("pvBadges");
+        const inj = res.injected || [];
+        badgesEl.innerHTML = inj.length
+          ? inj.map(c => `<span class="scope-chip ${c.layer === 'global' ? 'global' : 'mod'}">${esc(c.id)} · ${esc(c.reason)}</span>`).join("")
+          : `<span style="font-size:12px; color:var(--ink-3);">未命中任何启用的上下文模块</span>`;
+        document.getElementById("pvOutput").textContent = res.markdown || "（空）";
+      } catch (e) {
+        showToast(`模拟预览失败：${e.message}`);
+      }
+    }
+
+    function jumpToContext(contextId) {
+      closeSubtaskModal();
+      switchTab("contexts");
+      fetchContexts(contextId);
+    }
+
+    /* ================= Subtask Scope & Test Cases Inspector ================= */
+    function findSubtaskInState(taskId, subtaskId) {
+      const t = (state?.tasks || []).find(x => x.id === taskId);
+      if (!t) return { task: null, sub: null };
+      const sub = (t.subtasks || []).find(s => s.id === subtaskId) || null;
+      return { task: t, sub };
+    }
+
+    function openSubtaskInspector(taskId, subtaskId) {
+      inspectingSubtaskKey = { taskId, subtaskId };
+      renderSubtaskInspector();
+      document.getElementById("subtaskModal").classList.add("open");
+    }
+
+    function closeSubtaskModal() {
+      inspectingSubtaskKey = null;
+      document.getElementById("subtaskModal").classList.remove("open");
+    }
+
+    function renderSubtaskInspector() {
+      if (!inspectingSubtaskKey) return;
+      const { task, sub } = findSubtaskInState(inspectingSubtaskKey.taskId, inspectingSubtaskKey.subtaskId);
+      if (!sub) return;
+      document.getElementById("stModalTitle").textContent = `${sub.id} — ${sub.title}`;
+      document.getElementById("stModalSub").textContent = `所属任务：${task.id} · 仓库：${sub.repo} · 状态：${STATUS_CN[sub.status] || sub.status}`;
+
+      const mods = sub.modules || [];
+      const ws = sub.write_scope || [];
+      const inj = sub.injected_contexts || [];
+      const tcs = sub.test_cases || [];
+      const viols = sub.scope_violations || [];
+      const corrs = sub.corrections || [];
+      const revSt = sub.test_review_status || "";
+      const revLabel = revSt === "approved"
+        ? "✓ 全量上下文测试用例验收通过"
+        : (revSt === "needs_revision"
+          ? "⚠ 验收发现偏航/遗漏（已推送纠偏）"
+          : (revSt === "pending" ? "⏳ 全量上下文验收 Agent 审核中..." : "尚未触发测试用例验收"));
+
+      const tcStatusLabel = {
+        planned: "计划中",
+        drafted: "已设计",
+        pass: "通过 ✓",
+        fail: "失败 ✕",
+        skipped: "跳过",
+        revised: "已修订",
+      };
+      const tcStatusClass = {
+        planned: "p-pending",
+        drafted: "p-idle",
+        pass: "p-working",
+        fail: "p-failed",
+        skipped: "p-unknown",
+        revised: "p-architect",
+      };
+
+      document.getElementById("stModalBody").innerHTML = `
+        ${(sub.status === "blocked" && viols.length) ? `
+          <div class="violation-box">
+            <strong>范围越界（改动了范围外文件）：</strong>
+            <span style="font-family:var(--mono);">${viols.map(f => esc(f)).join(" · ")}</span>
+          </div>
+        ` : ""}
+
+        <div style="display:flex; flex-direction:column; gap:8px; padding:12px; border-radius:12px; border:1px solid var(--line); background:var(--surface-soft);">
+          <div style="font-size:12px; font-weight:700; color:var(--ink);">1. 职责范围与自动注入上下文</div>
+          <div style="font-size:12.5px; color:var(--ink-2);">
+            <strong>职责边界：</strong>${esc(sub.scope_summary || "（Planner 未单独填写职责边界摘要）")}
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+            <span style="font-size:11.5px; font-weight:600; color:var(--ink-3);">Write Scope:</span>
+            ${ws.length ? ws.map(p => `<span class="scope-chip">${esc(p)}</span>`).join("") : `<span style="font-size:11.5px; color:var(--ink-3);">未限定</span>`}
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+            <span style="font-size:11.5px; font-weight:600; color:var(--ink-3);">归属模块:</span>
+            ${mods.length ? mods.map(m => `<span class="scope-chip mod" onclick="jumpToContext('${esc(m)}')" title="点击跳转编辑该模块上下文">${esc(m)}</span>`).join("") : `<span style="font-size:11.5px; color:var(--ink-3);">自动匹配</span>`}
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+            <span style="font-size:11.5px; font-weight:600; color:var(--ink-3);">已注入上下文:</span>
+            ${inj.length
+              ? inj.map(c => `<span class="scope-chip ${c.layer === 'global' ? 'global' : 'mod'}" onclick="jumpToContext('${esc(c.id)}')" title="命中原因：${esc(c.reason || '')}（点击查看）">${esc(c.id)} (${esc(c.reason || c.layer)})</span>`).join("")
+              : `<span style="font-size:11.5px; color:var(--ink-3);">尚未派发或无启用上下文</span>`
+            }
+          </div>
+        </div>
+
+        <div class="review-banner ${esc(revSt)}">
+          <div style="min-width:0;">
+            <div style="font-size:12.5px; font-weight:700;">${revLabel}${sub.test_review_round ? `（第 ${sub.test_review_round} 轮）` : ""}</div>
+            ${sub.test_review_summary ? `<div style="font-size:12px; margin-top:3px; opacity:0.92;">${esc(sub.test_review_summary)}</div>` : ""}
+          </div>
+          <button class="btn xs" onclick="triggerSubtaskTestReview('${esc(sub.id)}')">触发全量上下文验收</button>
+        </div>
+
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <span style="font-size:12.5px; font-weight:700;">2. 模块测试用例（共 ${tcs.length} 条）</span>
+            <span style="font-size:11.5px; color:var(--ink-3);">子 Agent 编码前上报用例，完工时回传通过证据</span>
+          </div>
+          ${tcs.length ? `
+            <div class="tc-list">
+              ${tcs.map(tc => `
+                <div class="tc-card">
+                  <div class="tc-card-head">
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      <strong style="font-family:var(--mono); font-size:11.5px;">${esc(tc.id)}</strong>
+                      <span class="pill p-repo" style="font-size:10px; padding:1px 6px;">${esc(tc.kind || 'unit')}</span>
+                      <span class="pill p-unknown" style="font-size:10px; padding:1px 6px;">${esc(tc.source || 'worker')}</span>
+                      <span style="font-weight:600; font-size:12.5px;">${esc(tc.title)}</span>
+                    </div>
+                    <span class="pill ${tcStatusClass[tc.status] || 'p-idle'}" style="font-size:10.5px;">${esc(tcStatusLabel[tc.status] || tc.status)}</span>
+                  </div>
+                  ${tc.scenario ? `<div class="tc-detail"><strong>场景：</strong>${esc(tc.scenario)}</div>` : ""}
+                  ${tc.expected ? `<div class="tc-detail"><strong>预期：</strong>${esc(tc.expected)}</div>` : ""}
+                  ${tc.evidence ? `<div class="tc-detail" style="font-family:var(--mono); font-size:11px; color:var(--emerald);"><strong>验证证据：</strong>${esc(tc.evidence)}</div>` : ""}
+                </div>
+              `).join("")}
+            </div>
+          ` : `<div class="empty" style="padding:16px;"><div class="empty-title" style="font-size:13px;">暂未上报测试用例</div><div class="empty-desc">Planner 拆解或子 Agent 启动后会自动上报，你也可以在下方直接追加约束用例。</div></div>`}
+        </div>
+
+        <div style="padding:12px; border-radius:12px; border:1px solid var(--line-strong); background:var(--surface); display:flex; flex-direction:column; gap:9px;">
+          <div style="font-size:12.5px; font-weight:700;">3. 实时纠偏 / 追加测试用例约束</div>
+          <div class="ctx-grid-2">
+            <div class="field">
+              <label>追加测试用例标题（可选）</label>
+              <input id="corTestTitle" type="text" placeholder="例如：验证隔离执行逻辑在目标运行时执行而不侵入控制面" />
+            </div>
+            <div class="field">
+              <label>该用例预期行为 / 断言（可选）</label>
+              <input id="corTestExpected" type="text" placeholder="例如：调用运行时客户端接口，不触发控制面本地执行" />
+            </div>
+          </div>
+          <div class="field">
+            <label>纠偏指令 / 范围补充说明（若子 Agent 在线将实时推送到其终端）</label>
+            <textarea id="corMessage" style="min-height:66px;" placeholder="例如：这部分逻辑应归属隔离运行时模块，请按新增测试用例调整实现..."></textarea>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button type="button" class="btn primary xs" onclick="submitSubtaskCorrection('${esc(sub.id)}')">保存并实时下发纠偏</button>
+          </div>
+        </div>
+
+        ${corrs.length ? `
+          <div style="font-size:11.5px; color:var(--ink-2);">
+            <strong>历史纠偏记录：</strong>
+            ${corrs.map(c => `<div style="margin-top:4px; padding:6px 8px; border-radius:8px; background:var(--surface-soft); border:1px solid var(--line);"><span style="font-family:var(--mono); color:var(--ink-3);">[${esc(c.ts)} | ${esc(c.author)}]</span> ${esc(c.message)}</div>`).join("")}
+          </div>
+        ` : ""}
+      `;
+    }
+
+    async function triggerSubtaskTestReview(subtaskId) {
+      try {
+        const res = await apiPost("/api/subtask/trigger-review", { subtask_id: subtaskId });
+        if (res.result?.started) {
+          showToast(`已拉起全量上下文验收 Agent (${res.result.profile}) 验收 ${subtaskId}`);
+        } else {
+          showToast(`未拉起验收 Agent：${res.result?.reason || "未知原因"}`);
+        }
+        await fetchState(true);
+        renderSubtaskInspector();
+      } catch (e) {
+        showToast(`触发验收失败：${e.message}`);
+      }
+    }
+
+    async function submitSubtaskCorrection(subtaskId) {
+      const title = (document.getElementById("corTestTitle")?.value || "").trim();
+      const expected = (document.getElementById("corTestExpected")?.value || "").trim();
+      const message = (document.getElementById("corMessage")?.value || "").trim();
+      if (!title && !message) {
+        showToast("请填写纠偏说明或新增测试用例标题");
+        return;
+      }
+      const add_tests = title ? [{ title, expected, kind: "unit", source: "user" }] : [];
+      try {
+        const res = await apiPost("/api/subtask/correct", {
+          subtask_id: subtaskId,
+          message,
+          add_tests,
+          deliver: true,
+        });
+        showToast(res.result?.delivery_note || "已保存纠偏与测试约束");
+        await fetchState(true);
+        renderSubtaskInspector();
+      } catch (e) {
+        showToast(`下发纠偏失败：${e.message}`);
+      }
     }
 
     bindDropzone("submit");

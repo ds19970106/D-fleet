@@ -8,10 +8,13 @@
 
 ## ✨ 核心特性
 
-- **独立并行 Planner 与 DAG 编排**：通过 `herdr-fleet submit` 提交需求，自动拉起独立 Planner 按仓库 `AGENTS.md` 与内置 `pstack-workflow` 拆解为并行子任务 DAG（也可切回常驻 Coordinator 或直接提交 Plan JSON）。
-- **Write-Scope 文件写集防冲突 + Git Worktree 隔离**：每个子任务在独立 Git Worktree 与 Herdr Tab 中执行，调度器在派发前自动校验上游依赖与 `write_scope` 路径重叠，避免并行 Agent 互相覆盖代码。
+- **独立并行 Planner 与 DAG 编排**：通过 `herdr-fleet submit` 提交需求（支持 `P0–P3` 动态优先级调度与幂等防重 `--request-id`），自动拉起独立 Planner 按仓库 `AGENTS.md`、上下文库与内置 `pstack-workflow` 拆解为并行子任务 DAG（也可切回常驻 Coordinator 或直接提交 Plan JSON）。
+- **分层上下文库（Context Hub）与按模块自动注入**：支持在 Web 控制台「上下文库」Tab 或 CLI（`herdr-fleet context`）管理 **全局纲领（Global）** 与 **业务模块纲领（Module）**（持久化为 AI 优化的 Markdown + Frontmatter 文件 `~/.config/herdr-fleet/contexts/*.md`），任务拆解（Planner）与子 Agent 派发（Worker）时按关联仓库、路径模式、关键词与声明模块自动精准注入，并提供实时注入模拟预览。
+- **测试用例驱动可观测 + 全量上下文异步验收与实时纠偏**：Planner 拆解时输出模块归属、职责边界与初始测试用例；Worker 编码前通过 `herdr-fleet test-plan` 非阻塞上报细化用例，系统自动异步拉起全量上下文验收 Agent 抽检并在偏航时实时向子 Agent 推送纠偏；用户也可在看板随时查看「用例与范围」、追加测试约束或下发纠偏指令。
+- **Write-Scope 文件写集防冲突 + Git Worktree 隔离**：每个子任务在独立 Git Worktree 与 Herdr Tab 中执行，调度器在派发前自动校验上游依赖与 `write_scope` 路径重叠，避免并行 Agent 互相覆盖代码；阻塞态越界改动用极简一句话上报，处理完成后自动清除异常标记。
+- **多仓矩阵可视化热管理**：在 Web 控制台「多仓矩阵」Tab（或 `herdr-fleet repo add/remove`）随时增删改纳管仓库，安全写回 `config.toml` 并即时热生效（移出仅改配置、绝不删本地代码）。
 - **三层异构模型池与多凭证池（Auth Pool）智能调度**：
-  - **高难思考层**：`architect`（跨仓架构、复杂疑难排查、最终验收）与 `architect-fast`（轻量快速思考）。
+  - **高难思考层**：`architect`（跨仓架构、复杂疑难排查、最终验收）与 `architect-fast`（轻量快速思考与异步用例验收）。
   - **轻中度思考层**：`think-pro` / `think-pro-api`、`think-lite` / `think-lite-api`，原生支持账号池与 API 池之间的负载均衡（`balance_with` / `least_loaded`）、429 限流自动冷却与降级切换（`fallback_profiles`）、以及空闲算力兜底（`spillover_from`）。
   - **高并发执行层**：`fast-exec`（明确规格编码、单元测试与批量改动）。
 - **每仓串行构建锁（`build-lock`）**：通过 `herdr-fleet build-lock <repo> -- <cmd>` 为重型编译/测试加每仓 `flock` 串行锁，防止多 Agent 同时触发构建把 CPU/内存打满；支持在 `[repos.<name>.env]` 注入共享构建缓存（如 `CARGO_TARGET_DIR`）。
@@ -20,8 +23,8 @@
   - **Herdr 顶栏右侧**：通过 `herdr-fleet statusline` 实时展示工作/空闲/阻塞 Agent 数及各任务分配数。
   - **Herdr 侧边栏**：自动同步每个 Agent 的状态、任务 ID 与模型标签，阻塞态置顶提醒。
   - **Herdr 弹窗 TUI 看板**：按 `Ctrl+B` 后按 `Shift+F` 弹出交互式看板，回车直达目标 Agent 窗格。
-  - **本地 Web Dashboard**（默认 `http://127.0.0.1:8765`）：可视化任务派发、附件上传、实时事件流、成果文件预览、衍生追问（`followup`）与一键合并推送（`merge-push`）。
-- **自动合入集成分支与交付推送**：子任务完成后自动合入 `fleet/<task-id>-integration` 集成分支，支持 `herdr-fleet digest` 生成一页纸汇报，并通过 `herdr-fleet merge-push` 拉起专用子 Agent 自动合入目标分支、解决冲突并推送远端。
+  - **本地 Web Dashboard**（默认 `http://127.0.0.1:8765`，支持 Gzip 压缩传输）：可视化任务派发、优先级调整、上下文库管理、多仓矩阵管理、子任务「用例与范围」巡检与一键「跳转终端 ↗」、成果文件预览、衍生追问（`followup`）与一键合并推送（`merge-push`）。
+- **自动合入集成分支与交付推送**：子任务完成后自动合入 `fleet/<task-id>-integration` 集成分支，支持 `herdr-fleet digest` / `results` / `artifact` 查看完整成果，并通过 `herdr-fleet merge-push` 拉起专用子 Agent 自动合入目标分支、解决冲突并推送远端。
 
 ---
 

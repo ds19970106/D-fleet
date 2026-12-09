@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import json
 import os
+import re
 import tomllib
 
 from .resources import GuardThresholds
@@ -241,17 +243,26 @@ class FleetConfig:
     coordinator_profile: str = "architect"
     planner_profile: str = "architect"
     simple_planner_profile: str = "think-pro"
+    reviewer_profile: str = "architect-fast"
     poll_interval_sec: int = 5
     auto_merge_integration: bool = True
     auto_dispatch_on_report: bool = True
     auto_close_done_agent: bool = True
     auto_cleanup_done_worktree: bool = True
+    auto_review_test_plan: bool = True
     guard: GuardThresholds = field(default_factory=GuardThresholds)
     repos: dict[str, RepoConfig] = field(default_factory=dict)
     auth_pools: dict[str, AuthPoolConfig] = field(default_factory=dict)
     profiles: dict[str, ProfileConfig] = field(default_factory=dict)
     state_dir: Path = DEFAULT_STATE_DIR
     config_path: Path = DEFAULT_CONFIG_PATH
+    contexts_dir_override: Path | None = None
+
+    @property
+    def contexts_dir(self) -> Path:
+        if self.contexts_dir_override is not None:
+            return self.contexts_dir_override
+        return self.config_path.parent / "contexts"
 
     @property
     def db_path(self) -> Path:
@@ -358,6 +369,9 @@ def load_config(
         max_load_per_core=float(guard_sec.get("max_load_per_core", 3.5)),
     )
 
+    raw_ctx_dir = str(fleet_sec.get("contexts_dir") or "").strip()
+    contexts_dir_override = Path(raw_ctx_dir).expanduser() if raw_ctx_dir else None
+
     return FleetConfig(
         max_active_agents=int(fleet_sec.get("max_active_agents", 100)),
         max_planners=int(fleet_sec.get("max_planners", 6)),
@@ -368,15 +382,210 @@ def load_config(
         coordinator_profile=str(fleet_sec.get("coordinator_profile", "architect")),
         planner_profile=str(fleet_sec.get("planner_profile", "architect")),
         simple_planner_profile=str(fleet_sec.get("simple_planner_profile", "think-pro")),
+        reviewer_profile=str(fleet_sec.get("reviewer_profile", "architect-fast")),
         poll_interval_sec=int(fleet_sec.get("poll_interval_sec", 5)),
         auto_merge_integration=bool(fleet_sec.get("auto_merge_integration", True)),
         auto_dispatch_on_report=bool(fleet_sec.get("auto_dispatch_on_report", True)),
         auto_close_done_agent=bool(fleet_sec.get("auto_close_done_agent", True)),
         auto_cleanup_done_worktree=bool(fleet_sec.get("auto_cleanup_done_worktree", True)),
+        auto_review_test_plan=bool(fleet_sec.get("auto_review_test_plan", True)),
         guard=guard,
         repos=repos,
         auth_pools=auth_pools,
         profiles=profiles,
         state_dir=st_dir,
         config_path=cfg_path,
+        contexts_dir_override=contexts_dir_override,
     )
+
+
+_TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_TOML_SECTION_RE = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
+
+
+def _format_toml_key(key: str) -> str:
+    return key if _TOML_BARE_KEY_RE.match(key) else json.dumps(key, ensure_ascii=False)
+
+
+def _split_toml_table_path(header: str) -> list[str]:
+    """Parse a TOML table header like `repos.\"my.repo\".env` into path segments."""
+    parts: list[str] = []
+    cur: list[str] = []
+    in_quote: str | None = None
+    escaped = False
+    for ch in header.strip():
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\" and in_quote == '"':
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            else:
+                cur.append(ch)
+        else:
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == ".":
+                seg = "".join(cur).strip()
+                if seg:
+                    parts.append(seg)
+                cur = []
+            else:
+                cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _parse_toml_blocks(text: str) -> list[tuple[list[str], list[str]]]:
+    """Split TOML text into (table_path, lines) blocks preserving all comments and formatting."""
+    blocks: list[tuple[list[str], list[str]]] = []
+    cur_path: list[str] = []
+    cur_lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        m = _TOML_SECTION_RE.match(line)
+        if m:
+            if cur_lines or cur_path:
+                blocks.append((cur_path, cur_lines))
+            cur_path = _split_toml_table_path(m.group(1))
+            cur_lines = [line]
+        else:
+            cur_lines.append(line)
+    if cur_lines or cur_path:
+        blocks.append((cur_path, cur_lines))
+    return blocks
+
+
+def _render_repo_toml_block(repo: RepoConfig) -> str:
+    k = _format_toml_key(repo.name)
+    lines = [
+        f"[repos.{k}]\n",
+        f"path = {json.dumps(str(repo.path), ensure_ascii=False)}\n",
+        f"default_base = {json.dumps(repo.default_base or 'main', ensure_ascii=False)}\n",
+    ]
+    if repo.agents_md:
+        lines.append(f"agents_md = {json.dumps(repo.agents_md, ensure_ascii=False)}\n")
+    if repo.repo_check_cmd:
+        lines.append(f"repo_check_cmd = {json.dumps(repo.repo_check_cmd, ensure_ascii=False)}\n")
+    if repo.build_hint:
+        lines.append(f"build_hint = {json.dumps(repo.build_hint, ensure_ascii=False)}\n")
+    if repo.env:
+        lines.append("\n")
+        lines.append(f"[repos.{k}.env]\n")
+        for ek, ev in repo.env.items():
+            lines.append(f"{_format_toml_key(ek)} = {json.dumps(str(ev), ensure_ascii=False)}\n")
+    lines.append("\n")
+    return "".join(lines)
+
+
+def _write_validated_config(cfg: FleetConfig, new_text: str) -> None:
+    tomllib.loads(new_text)
+    cfg.config_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cfg.config_path.with_suffix(".toml.tmp")
+    tmp_path.write_text(new_text, encoding="utf-8")
+    tmp_path.replace(cfg.config_path)
+    fresh = load_config(cfg.config_path, cfg.state_dir)
+    cfg.repos = fresh.repos
+
+
+def remove_repo_from_config(cfg: FleetConfig, repo_name: str) -> bool:
+    """Remove `[repos.<repo_name>]` (and sub-tables like `.env`) from config.toml and hot-reload cfg.repos."""
+    target = str(repo_name or "").strip()
+    if not target:
+        raise ValueError("Repo name is required")
+    ensure_default_config(cfg.config_path)
+    raw = cfg.config_path.read_text(encoding="utf-8")
+    blocks = _parse_toml_blocks(raw)
+
+    removed = False
+    kept: list[str] = []
+    for path, lines in blocks:
+        if len(path) >= 2 and path[0] == "repos" and path[1] == target:
+            removed = True
+            continue
+        kept.append("".join(lines))
+
+    if not removed:
+        return False
+
+    new_text = re.sub(r"\n{3,}", "\n\n", "".join(kept)).rstrip() + "\n"
+    _write_validated_config(cfg, new_text)
+    return True
+
+
+def upsert_repo_in_config(
+    cfg: FleetConfig,
+    *,
+    name: str,
+    path: str,
+    default_base: str = "main",
+    agents_md: str = "",
+    repo_check_cmd: str = "",
+    build_hint: str = "",
+    env: dict[str, str] | None = None,
+    original_name: str = "",
+) -> RepoConfig:
+    """Add or update a `[repos.<name>]` section in config.toml and hot-reload cfg.repos."""
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        raise ValueError("Repo name is required")
+    if clean_name.upper() == "CROSS":
+        raise ValueError("'CROSS' is reserved for multi-repo tasks")
+    if any(ch in clean_name for ch in ("\n", "\r", "[", "]")):
+        raise ValueError(f"Invalid repo name: {clean_name!r}")
+
+    clean_path = str(path or "").strip()
+    if not clean_path:
+        raise ValueError("Repo local path is required")
+
+    clean_env = {str(k).strip(): str(v) for k, v in (env or {}).items() if str(k).strip()}
+    repo_obj = RepoConfig(
+        name=clean_name,
+        path=Path(clean_path).expanduser(),
+        default_base=str(default_base or "main").strip() or "main",
+        agents_md=str(agents_md or "").strip(),
+        repo_check_cmd=str(repo_check_cmd or "").strip(),
+        build_hint=str(build_hint or "").strip(),
+        env=clean_env,
+    )
+
+    ensure_default_config(cfg.config_path)
+    raw = cfg.config_path.read_text(encoding="utf-8")
+    blocks = _parse_toml_blocks(raw)
+
+    old_name = str(original_name or "").strip()
+    names_to_replace = {clean_name}
+    if old_name:
+        names_to_replace.add(old_name)
+
+    new_block_text = _render_repo_toml_block(repo_obj)
+    out_chunks: list[str] = []
+    inserted = False
+    last_repo_idx = -1
+
+    for path_segs, lines in blocks:
+        if len(path_segs) >= 2 and path_segs[0] == "repos" and path_segs[1] in names_to_replace:
+            if not inserted:
+                out_chunks.append(new_block_text)
+                last_repo_idx = len(out_chunks) - 1
+                inserted = True
+            continue
+        out_chunks.append("".join(lines))
+        if len(path_segs) >= 2 and path_segs[0] == "repos":
+            last_repo_idx = len(out_chunks) - 1
+
+    if not inserted:
+        if last_repo_idx >= 0:
+            if not out_chunks[last_repo_idx].endswith("\n\n"):
+                out_chunks[last_repo_idx] = out_chunks[last_repo_idx].rstrip("\n") + "\n\n"
+            out_chunks.insert(last_repo_idx + 1, new_block_text)
+        else:
+            out_chunks.append("\n" + new_block_text)
+
+    new_text = re.sub(r"\n{3,}", "\n\n", "".join(out_chunks)).rstrip() + "\n"
+    _write_validated_config(cfg, new_text)
+    return cfg.repos[clean_name]

@@ -89,40 +89,70 @@ _PLAN_JSON_EXAMPLE = """```json
       "title": "定义共享接口与核心数据结构",
       "repo": "backend-svc",
       "base_branch": "main",
+      "modules": ["backend-architecture"],
+      "scope_summary": "仅定义核心请求/响应模型与共享接口，不实现具体业务逻辑",
       "write_scope": ["crates/app-runtime/src/model.rs"],
       "depends_on": [],
       "profile": "architect",
       "prompt": "具体目标、约束、验收标准...",
+      "test_cases": [
+        {
+          "id": "TC-01",
+          "title": "核心模型序列化与反序列化往返一致",
+          "scenario": "构造包含必填与可选字段的模型并做 JSON 往返",
+          "expected": "字段完整保留，缺省值符合契约",
+          "kind": "unit"
+        }
+      ],
       "verify_cmd": "cargo check -p app-runtime"
     },
     {
       "id": "s2",
-      "title": "梳理单仓子模块边界与异常路径设计",
-      "repo": "backend-svc",
-      "write_scope": ["crates/app-runtime/docs/module_a_design.md"],
-      "depends_on": ["s1"],
-      "profile": "think-pro",
-      "prompt": "具体目标、约束、验收标准...",
-      "verify_cmd": "test -f crates/app-runtime/docs/module_a_design.md"
-    },
-    {
-      "id": "s3",
       "title": "按明确规格并行实现子模块 A 与单元测试",
       "repo": "backend-svc",
+      "modules": ["backend-architecture"],
+      "scope_summary": "只负责 tools/a.rs 的业务逻辑与单测，严禁修改其他模块或共享模型",
       "write_scope": ["crates/app-runtime/src/tools/a.rs"],
-      "depends_on": ["s1", "s2"],
+      "depends_on": ["s1"],
       "profile": "fast-exec",
       "prompt": "具体目标、约束、验收标准...",
+      "test_cases": [
+        {
+          "id": "TC-01",
+          "title": "子模块 A 正常输入返回预期结果",
+          "scenario": "传入合法参数调用模块 A",
+          "expected": "返回成功且输出与 s1 契约一致",
+          "kind": "unit"
+        },
+        {
+          "id": "TC-02",
+          "title": "子模块 A 越界/非法输入返回结构化错误",
+          "scenario": "传入空值或非法边界参数",
+          "expected": "不崩溃，返回明确错误码",
+          "kind": "unit"
+        }
+      ],
       "verify_cmd": "cargo test -p app-runtime test_a"
     },
     {
-      "id": "s4",
+      "id": "s3",
       "title": "全量集成验收与回归检查",
       "repo": "backend-svc",
+      "modules": ["backend-architecture"],
+      "scope_summary": "编写跨模块集成测试并跑通全量回归，不修改业务接口契约",
       "write_scope": ["crates/app-runtime/tests/integration.rs"],
-      "depends_on": ["s3"],
+      "depends_on": ["s2"],
       "profile": "architect",
       "prompt": "具体目标、约束、验收标准...",
+      "test_cases": [
+        {
+          "id": "TC-01",
+          "title": "端到端链路集成回归通过",
+          "scenario": "串联 s1/s2 执行完整业务流",
+          "expected": "所有断言通过且无回归告警",
+          "kind": "integration"
+        }
+      ],
       "verify_cmd": "cargo test -p app-runtime"
     }
   ]
@@ -189,7 +219,12 @@ Plan JSON 格式示例（三档模型协同）：
 现在请保持就绪，等待任务派发。"""
 
 
-def build_task_intake_prompt(task: dict[str, Any], cfg: FleetConfig) -> str:
+def build_task_intake_prompt(
+    task: dict[str, Any],
+    cfg: FleetConfig,
+    *,
+    context_block: str = "",
+) -> str:
     plan_file = cfg.state_dir / "plans" / f"{task['id']}.json"
     attachments = task.get("attachments") or []
     att_block = ""
@@ -199,26 +234,29 @@ def build_task_intake_prompt(task: dict[str, Any], cfg: FleetConfig) -> str:
             "\n- 附件文件（请直接读取以下本地文件，包含文档/图片/PDF/日志/配置等，并按需把相关文件路径写入各子任务的 prompt 中）：\n"
             + att_lines
         )
+    ctx_section = f"\n{context_block}\n" if context_block.strip() else ""
     return f"""[新任务进入统一入口]
 - Task ID: `{task['id']}`
 - 目标仓库: `{task['repo']}`
 - 标题: {task['title']}{att_block}
 - 需求描述:
 {task['description']}
-
+{ctx_section}
 请按以下步骤处理：
-1. 读取上述附件（如有）以及目标仓库 `AGENTS.md`、相关源码和 `pstack-workflow`，确定最小可验证的并行拆分方案。
-2. 把拆分好的 DAG 计划 JSON 写入 `{plan_file}`（明确 `write_scope`、`depends_on`、`profile`、`prompt`、`verify_cmd`）。
+1. 严格阅读上方「全局与模块纲领上下文」、附件（如有）以及目标仓库 `AGENTS.md`、相关源码和 `pstack-workflow`，确定最小可验证、范围边界清晰的并行拆分方案。
+2. 把拆分好的 DAG 计划 JSON 写入 `{plan_file}`（每项明确 `modules`、`scope_summary`、`write_scope`、`depends_on`、`profile`、`prompt`、`test_cases`、`verify_cmd`）。
 3. 执行：
    `herdr-fleet plan apply {task['id']} {plan_file}`
    `herdr-fleet dispatch --task {task['id']}`
-4. 简要回复：共拆了几个子任务、哪些已并行启动、哪些在等前置依赖。"""
+4. 简要回复：共拆了几个子任务、各子任务归属模块与核心测试范围、哪些已并行启动、哪些在等前置依赖。"""
 
 
 def build_planner_prompt(
     task: dict[str, Any],
     cfg: FleetConfig,
     active_scopes_summary: str = "",
+    *,
+    context_block: str = "",
 ) -> str:
     """Self-contained brief for an ephemeral per-task parallel Planner agent."""
     plan_file = cfg.state_dir / "plans" / f"{task['id']}.json"
@@ -234,7 +272,7 @@ def build_planner_prompt(
     if attachments:
         att_lines = "\n".join(f"  - `{p}`" for p in attachments)
         att_block = (
-            "\n- 附件文件（请直接读取以下本地文件，并按需把相关文件路径写入各子任务的 prompt 中）：\n"
+            "\n- 附件文件（请直接读取以下本地文件，包含文档/图片/PDF/日志/配置等，并按需把相关文件路径写入各子任务的 prompt 中）：\n"
             + att_lines
         )
 
@@ -246,6 +284,7 @@ def build_planner_prompt(
         if active_scopes_summary.strip()
         else "\n## 当前全库其他活跃任务\n- 无其他活跃任务，可自由最大化并行拆分。\n"
     )
+    ctx_section = f"\n{context_block}\n" if context_block.strip() else ""
 
     return f"""你是任务 `{task['id']}` 的专属并行拆解 Agent（Ephemeral Planner）。
 你只负责**只读分析与拆分计划**，**严禁直接修改任何仓库源码**；拆完落地并派发后即可收口退出。
@@ -256,7 +295,7 @@ def build_planner_prompt(
 - 标题: {task['title']}{att_block}
 - 需求描述:
 {task['description']}
-{active_block}
+{ctx_section}{active_block}
 ## 可用仓库
 {repos_desc}
 
@@ -264,22 +303,28 @@ def build_planner_prompt(
 {profiles_desc}
 
 ## 拆分规范（严格遵循）
-1. 先读取上述附件（如有）、涉及仓库的 `AGENTS.md`、关键源码，以及 `{pstack_skill}` 和 `references/decompose.md`。
-2. 遵循「串行前置底座 → 写集 100% 正交的并行实现 → 串行 Integrator 集成验收」拆分，最大化可并行度：
+1. **必须先完整消化上方的「全局架构与研发纲领」和「命中的业务模块纲领」**，再读取附件（如有）、涉及仓库的 `AGENTS.md`、关键源码，以及 `{pstack_skill}` 和 `references/decompose.md`。
+2. **基于高质量上下文做好精确范围划分（核心职责）**：
+   - 遵循全局与模块纲领中的职责边界（例如控制面服务与独立执行环境分工、前后端契约隔离等），严禁把属于不同架构边界的改动混在同一个子任务里；
+   - 每个子任务必须显式标注：
+     - `modules`：归属的业务模块 ID 列表（从上方「已注册业务模块目录」选取，系统会自动把对应模块上下文注入给该子 Agent）；
+     - `scope_summary`：一句话清晰写明「做什么 + 严禁做什么」的职责边界；
+     - `write_scope`：精确的文件/目录写入所有权（同仓库子任务必须 100% 正交，无重叠）；
+     - `test_cases`：为该子任务设计 1~5 条**核心验收测试用例规格**（`id`、`title`、`scenario`、`expected`、`kind`），用测试用例提前锚定该子 Agent 的行为边界。
+3. 遵循「串行前置底座 → 写集 100% 正交的并行实现 → 串行 Integrator 集成验收」拆分，最大化可并行度：
    - 跨仓库天然可并行；
-   - 同仓库子任务必须明确声明精确的 `write_scope`（避免写集重叠）；
 {routing_rules}
-3. 将标准 DAG 计划 JSON 写入 `{plan_file}`（必须包含 `"subtasks": [...]`，每项含 `id`, `title`, `repo`, `base_branch`, `write_scope`, `depends_on`, `profile`, `prompt`, `verify_cmd`）。
+4. 将标准 DAG 计划 JSON 写入 `{plan_file}`（必须包含 `"subtasks": [...]`，每项含 `id`, `title`, `repo`, `base_branch`, `modules`, `scope_summary`, `write_scope`, `depends_on`, `profile`, `prompt`, `test_cases`, `verify_cmd`）。
    Plan JSON 格式示例（三档模型协同）：
 {_PLAN_JSON_EXAMPLE}
-4. 依次执行以下命令完成落地、自动派工与 Planner 自动回收：
+5. 依次执行以下命令完成落地、自动派工与 Planner 自动回收：
 ```bash
 python3 -m json.tool {plan_file} > /dev/null
 herdr-fleet plan apply {task['id']} {plan_file}
 herdr-fleet dispatch --task {task['id']}
 herdr-fleet planner-done {task['id']}
 ```
-完成后简短汇报拆分子任务数、并行波次与启动状态即可。"""
+完成后简短汇报拆分子任务数、各子任务模块归属与并行启动状态即可。"""
 
 
 def build_followup_prompt(
@@ -389,6 +434,29 @@ def build_agent_attachment_prompt(message: str, attachments: list[str] | None = 
     return "\n\n".join(parts)
 
 
+def _format_test_cases_md(test_cases: list[dict[str, Any]]) -> str:
+    if not test_cases:
+        return "（Planner 尚未预设用例，请基于本次任务与模块纲领设计核心测试用例）"
+    lines: list[str] = []
+    for tc in test_cases:
+        tid = tc.get("id") or "TC"
+        kind = tc.get("kind") or "unit"
+        src = tc.get("source") or "planner"
+        st = tc.get("status") or "planned"
+        title = tc.get("title") or ""
+        scenario = tc.get("scenario") or ""
+        expected = tc.get("expected") or ""
+        line = f"- `{tid}` [{kind} | {st} | {src}] **{title}**"
+        if scenario:
+            line += f"\n  - 场景：{scenario}"
+        if expected:
+            line += f"\n  - 预期：{expected}"
+        if tc.get("review_note"):
+            line += f"\n  - 验收意见：{tc['review_note']}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def build_worker_prompt(
     task: dict[str, Any],
     subtask: dict[str, Any],
@@ -397,8 +465,12 @@ def build_worker_prompt(
     *,
     upstream_handoffs: list[dict[str, Any]] | None = None,
     sibling_scopes: list[tuple[str, str, list[str]]] | None = None,
+    context_block: str = "",
 ) -> str:
     scope_text = ", ".join(subtask["write_scope"]) if subtask["write_scope"] else "（未限定，改动前请谨慎确认范围）"
+    modules_text = ", ".join(f"`{m}`" for m in (subtask.get("modules") or [])) or "（自动按仓库/路径匹配）"
+    scope_summary = str(subtask.get("scope_summary") or "").strip()
+    scope_summary_line = f"- 职责边界说明：{scope_summary}\n" if scope_summary else ""
     deps_text = ", ".join(subtask["depends_on"]) if subtask["depends_on"] else "无"
     verify_block = (
         f"- 建议验收命令（务必加构建锁）：`herdr-fleet build-lock {repo.name} -- {subtask['verify_cmd']}`"
@@ -433,15 +505,35 @@ def build_worker_prompt(
         )
     sibling_block = "\n".join(sibling_lines)
 
+    ctx_section = (
+        f"## 必守架构与模块纲领（自动按模块注入 — 最高优先级约束）\n{context_block}\n"
+        if context_block.strip()
+        else ""
+    )
+
+    test_cases_md = _format_test_cases_md(subtask.get("test_cases") or [])
+    test_plan_file = f"local/{task['id']}-{subtask['id']}/test_plan.json"
+    test_results_file = f"local/{task['id']}-{subtask['id']}/test_results.json"
+
+    corrections = subtask.get("corrections") or []
+    corr_block = ""
+    if corrections:
+        corr_lines = [
+            f"- [{c.get('ts', '')} | {c.get('author', 'user')}] {c.get('message', '')}"
+            for c in corrections
+        ]
+        corr_block = "## 已下发的纠偏约束（必须严格落实）\n" + "\n".join(corr_lines) + "\n"
+
     return f"""[Herdr Fleet 子任务派工]
 - Task: `{task['id']}` — {task['title']}
 - Subtask: `{subtask['id']}` — {subtask['title']}
 - 仓库: `{repo.name}`（隔离 worktree：`{subtask.get('worktree_path', '')}`，分支：`{subtask.get('branch', '')}`）
-- 写入所有权（Write Scope，严禁越界修改无关文件）：{scope_text}
+- 归属模块：{modules_text}
+{scope_summary_line}- 写入所有权（Write Scope，严禁越界修改无关文件）：{scope_text}
 - 前置依赖：{deps_text}
 
-## 必守约束
-1. 先阅读本仓库 `AGENTS.md`（`{repo.agents_md}`）及命中的项目 skill，严格遵守“只做需求以内的事”。
+{ctx_section}{corr_block}## 必守约束
+1. 先严格遵守上方「架构与模块纲领」以及本仓库 `AGENTS.md`（`{repo.agents_md}`）与命中的项目 skill，严格遵守“只做需求以内的事”，**绝不越界修改 Write Scope 之外的文件**。若阻塞问题必须改范围外文件，直接按下方极简格式上报 `blocked`，不要自行越界改，也不要长篇大论解释。
 2. 所有临时文件/日志/实验脚本统一放在 `local/{task['id']}-{subtask['id']}/`，交付前清理，不要污染源码目录。
 3. 构建规则：{repo.build_hint}
 {verify_block}
@@ -455,6 +547,19 @@ def build_worker_prompt(
 ## 本次具体任务
 {subtask['prompt']}
 
+## 测试用例驱动开发与实时上报协议（非阻塞，务必执行）
+当前预设/约束测试用例：
+{test_cases_md}
+
+**执行节奏（不要暂停等待审批，直接连续推进）：**
+1. **先设计并上报本模块测试用例**：阅读相关源码后，在开始大段编码前，把你要为本模块实现/验证的具体测试用例整理为 JSON 数组写入 `{test_plan_file}`（每项含 `id`、`title`、`scenario`、`expected`、`kind`），并立即执行：
+```bash
+herdr-fleet test-plan {subtask['id']} --file {test_plan_file}
+```
+   - 上报后**无需停顿等待**，立即继续编写测试与实现代码；系统会自动通知拥有全量上下文的验收 Agent 对你的测试用例进行异步抽检验收，同时用户也能在控制台实时查看你的测试范围。
+   - 如中途收到验收 Agent 或用户发来的纠偏/追加用例指令，请立刻吸收并补齐对应测试与改动。
+2. **用测试用例约束实现并回传结果**：编码并跑通全部测试后，把最终每条用例的执行状态（`status`: `pass`/`fail`/`skipped`，`evidence`: 简要验证输出或测试函数名）写入 `{test_results_file}`，随下方 `report` 一并上报。
+
 ## 完成/阻塞汇报协议（必须执行）
 完成或遇到阻塞后，必须运行以下命令上报结构化结果（上报 done 会自动合入集成分支并唤醒/拉起下游子任务）：
 ```bash
@@ -462,10 +567,112 @@ herdr-fleet report {subtask['id']} \\
   --status done \\
   --summary "一句话总结改动内容与结果" \\
   --artifacts "修改的关键文件或提交 hash（逗号分隔）" \\
-  --checks "已执行的校验/测试结果"
+  --checks "已执行的校验/测试结果" \\
+  --test-results {test_results_file}
 ```
-如遇阻塞无法继续，将 `--status` 改为 `blocked` 或 `failed`，并在 `--summary` 写明具体阻塞点。
-同时可将详细说明写入 `{report_file}`（可选）。"""
+如遇阻塞无法继续，将 `--status` 改为 `blocked` 或 `failed`：
+- **若是范围越界阻塞（必须修改 Write Scope 之外的文件才能推进）**：**严禁写长篇背景、排查过程或技术黑话**，`--summary` 只用一句话固定格式写清即可（控制在 60 字以内）：
+  `范围越界：需改 <文件1, 文件2>；原因：<一句话说明要改什么>`
+  示例：`范围越界：需改 crates/api/tests/assets.rs；原因：补上 0020 迁移初始化`
+- 其他阻塞同样用一句大白话说清卡在哪、需要什么，详细日志/排查过程只写入 `{report_file}`（可选），不要塞进 `--summary`。"""
+
+
+def build_test_review_prompt(
+    task: dict[str, Any],
+    subtask: dict[str, Any],
+    *,
+    context_block: str = "",
+    all_subtasks: list[dict[str, Any]] | None = None,
+) -> str:
+    """Brief for the full-context asynchronous Test-Case Reviewer agent."""
+    plan_overview_lines: list[str] = []
+    for s in all_subtasks or []:
+        if s.get("subtask_kind", "task") != "task":
+            continue
+        marker = " ◀ [本次验收目标]" if s["id"] == subtask["id"] else ""
+        mods = ", ".join(s.get("modules") or []) or "-"
+        ws = ", ".join(s.get("write_scope") or []) or "未限定"
+        sc_sum = f" | 边界: {s['scope_summary']}" if s.get("scope_summary") else ""
+        plan_overview_lines.append(
+            f"- `{s['id']}` [{s['repo']} | 模块: {mods}] {s['title']} | write_scope: {ws}{sc_sum}{marker}"
+        )
+    plan_overview = "\n".join(plan_overview_lines) or "（无其他子任务）"
+    tcs_md = _format_test_cases_md(subtask.get("test_cases") or [])
+    ctx_section = f"\n{context_block}\n" if context_block.strip() else ""
+
+    return f"""你是任务 `{task['id']}` 的**全量上下文测试用例验收 Agent**（非阻塞快速只读验收，**严禁修改任何仓库文件**）。
+子任务 `{subtask['id']}` 刚刚提交了它为负责模块设计的测试用例，请你站在任务总控与完整架构上下文视角，快速验收这些测试用例是否合理、不越界、且遵守全部纲领约束。
+
+## 原始任务
+- Task ID: `{task['id']}` — {task['title']} (`{task['repo']}`)
+- 需求描述：
+{task['description']}
+{ctx_section}
+## 本任务完整子任务拆分与范围划分
+{plan_overview}
+
+## 待验收子任务 `{subtask['id']}` 详情
+- 标题：{subtask['title']}
+- 仓库：`{subtask['repo']}`
+- 归属模块：{', '.join(subtask.get('modules') or []) or '（未标注）'}
+- 职责边界：{subtask.get('scope_summary') or '（未填写）'}
+- Write Scope：{', '.join(subtask.get('write_scope') or []) or '（未限定）'}
+- 任务指令摘要：{subtask.get('prompt', '')[:1200]}
+
+## 子 Agent 提交的测试用例清单
+{tcs_md}
+
+## 验收审查维度（严格对照上述上下文）
+1. **架构与纲领合规性**：测试用例体现的设计方向是否违背全局或模块纲领？（例如：控制面与独立执行环境边界错位、违反前后端契约隔离）
+2. **范围与越界检查**：测试用例是否严格落在 `{subtask['id']}` 自己的 `scope_summary` 与 `write_scope` 内？是否越界侵占了兄弟子任务的职责？
+3. **关键场景覆盖度**：针对本子任务核心需求，是否覆盖了主路径 + 最关键的边界/异常场景？不要吹毛求疵，聚焦真正会导致返工或偏航的问题。
+
+## 必须执行的验收上报命令（完成后系统会自动关闭你的窗口）
+- 若测试用例整体合理、符合架构纲领与范围边界：
+```bash
+herdr-fleet test-review {subtask['id']} \\
+  --status approved \\
+  --comment "一句话验收结论（确认范围与纲领合规）"
+```
+- 若发现方向偏航、违反模块纲领、越界或遗漏关键核心场景（系统会自动把你的意见与补充用例即时推送给运行中的子 Agent 纠偏；`--comment` 用一句话直白写清问题和要改什么，禁止长篇大论）：
+```bash
+herdr-fleet test-review {subtask['id']} \\
+  --status needs_revision \\
+  --comment "明确指出偏航点/违反哪条纲领/应如何调整" \\
+  --add-tests '[{{"id":"TC-R1","title":"补充用例标题","scenario":"场景","expected":"预期","kind":"unit"}}]'
+```
+请快速完成判断并执行上述命令即可退出。"""
+
+
+def build_correction_message(
+    subtask_id: str,
+    *,
+    author: str = "user",
+    comment: str = "",
+    added_tests: list[dict[str, Any]] | None = None,
+    scope_summary: str = "",
+    write_scope: list[str] | None = None,
+) -> str:
+    """Format a concise mid-flight correction / test-constraint prompt for a live worker agent."""
+    who = "用户人工纠偏" if author == "user" else "全量上下文验收 Agent 纠偏"
+    lines = [f"[Herdr Fleet 实时纠偏与测试约束更新 — {subtask_id}]（来源：{who}）"]
+    if comment.strip():
+        lines.append(f"- 纠偏要求：{comment.strip()}")
+    if scope_summary.strip():
+        lines.append(f"- 更新后的职责边界：{scope_summary.strip()}")
+    if write_scope:
+        lines.append(f"- 更新后的 Write Scope：{', '.join(write_scope)}")
+    if added_tests:
+        lines.append("- 新增/修订必须覆盖的测试用例：")
+        for tc in added_tests:
+            tid = tc.get("id") or "TC"
+            title = tc.get("title") or ""
+            exp = f"（预期：{tc['expected']}）" if tc.get("expected") else ""
+            lines.append(f"  - `{tid}` {title}{exp}")
+    lines.append(
+        f"请立刻按上述纠偏调整实现与测试，并在最终 `herdr-fleet report {subtask_id}` 时一并上报每条测试用例的验证结果。"
+    )
+    return "\n".join(lines)
 
 
 def build_dependency_wakeup_prompt(

@@ -2455,6 +2455,461 @@ class FleetTests(unittest.TestCase):
             self.assertEqual(r2["status"], "planning")
             self.assertTrue(r2["dispatched"]["started"])
 
+    def test_task_priority_scheduling_and_cli_bot_parity(self) -> None:
+        from contextlib import redirect_stdout as _redirect_stdout
+        import io as _io
+        import json as _json
+        import threading as _threading
+        from unittest import mock as _mock
+        import urllib.request as _req
+
+        from herdr_fleet import cli as _cli
+        from herdr_fleet.config import RepoConfig
+        from herdr_fleet.orchestrator import dispatch_planners, set_task_priority
+
+        repo_path = self.tmp_path / "prio_repo"
+        repo_path.mkdir()
+        subprocess.run(["git", "-C", str(repo_path), "init", "-b", "main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_path), "config", "user.email", "t@t.com"], check=True)
+        subprocess.run(["git", "-C", str(repo_path), "config", "user.name", "T"], check=True)
+        (repo_path / "a.txt").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo_path), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo_path), "commit", "-m", "init"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_path), "checkout", "-b", "fleet/t002-integration"], check=True, capture_output=True)
+        (repo_path / "SUMMARY.md").write_text("# Result Summary\nAll green.\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo_path), "add", "SUMMARY.md"], check=True)
+        subprocess.run(["git", "-C", str(repo_path), "commit", "-m", "add summary"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_path), "checkout", "main"], check=True, capture_output=True)
+
+        self.cfg.repos["PRIO_REPO"] = RepoConfig(name="PRIO_REPO", path=repo_path, default_base="main")
+        self.cfg.max_planners = 1
+
+        herdr = FakeHerdrClient()
+        with FleetDB(self.cfg.db_path) as db:
+            t_low = db.create_task("Low prio", "PRIO_REPO", "desc", priority="P3")
+            t_urg = db.create_task("Urgent fix", "PRIO_REPO", "desc", priority="P0")
+            t_mid = db.create_task("Normal work", "PRIO_REPO", "desc", priority="P2")
+            self.assertEqual(t_low["priority"], 3)
+            self.assertEqual(t_urg["priority"], 0)
+            self.assertEqual(t_mid["priority_label"], "P2")
+
+            launched_p = dispatch_planners(self.cfg, db, herdr)  # type: ignore[arg-type]
+            self.assertEqual(len(launched_p), 1)
+            self.assertEqual(launched_p[0]["task_id"], t_urg["id"])
+
+            apply_plan(
+                self.cfg,
+                db,
+                t_low["id"],
+                {"subtasks": [{"id": "s1", "title": "low", "repo": "PRIO_REPO", "write_scope": ["a.txt"], "profile": "architect"}]},
+            )
+            apply_plan(
+                self.cfg,
+                db,
+                t_urg["id"],
+                {"subtasks": [{"id": "s1", "title": "urg", "repo": "PRIO_REPO", "write_scope": ["a.txt"], "profile": "architect"}]},
+            )
+            apply_plan(
+                self.cfg,
+                db,
+                t_mid["id"],
+                {"subtasks": [{"id": "s1", "title": "mid", "repo": "PRIO_REPO", "write_scope": ["a.txt"], "profile": "architect"}]},
+            )
+            all_tasks = db.list_tasks(include_done=True)
+            prios = {t["id"]: (t["priority"], t["created_at"]) for t in all_tasks}
+            selected, _ = select_dispatchable_subtasks(self.cfg, db.list_subtasks(), max_workers=1, task_priorities=prios)
+            self.assertEqual([s["id"] for s in selected], [f"{t_urg['id']}-s1"])
+
+            set_task_priority(db, t_mid["id"], "P0")
+            set_task_priority(db, t_urg["id"], "P3")
+            all_tasks2 = db.list_tasks(include_done=True)
+            prios2 = {t["id"]: (t["priority"], t["created_at"]) for t in all_tasks2}
+            selected2, _ = select_dispatchable_subtasks(self.cfg, db.list_subtasks(), max_workers=1, task_priorities=prios2)
+            self.assertEqual([s["id"] for s in selected2], [f"{t_mid['id']}-s1"])
+
+            db.update_subtask("T002-s1", status="done", integration_branch="fleet/t002-integration", artifacts=["SUMMARY.md"])
+            db.recompute_task_status("T002")
+            fw = spawn_followup_agent(
+                self.cfg,
+                db,
+                herdr,  # type: ignore[arg-type]
+                "T002",
+                deliverable_path="",
+                repo_name="PRIO_REPO",
+                profile_name="architect",
+                question="Initial",
+                focus=False,
+            )
+            herdr.pane_outputs[fw["pane_id"]] = "Agent reply line 1\nAgent reply line 2\n"
+
+        srv = create_server(self.cfg, host="127.0.0.1", port=0, herdr=herdr)  # type: ignore[arg-type]
+        port = srv.server_address[1]
+        th = _threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            prio_req = _req.Request(
+                f"http://127.0.0.1:{port}/api/task/priority",
+                data=_json.dumps({"task_id": "T001", "priority": "P0"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _req.urlopen(prio_req, timeout=5) as resp:
+                prio_res = _json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(prio_res["ok"])
+            self.assertEqual(prio_res["result"]["priority_label"], "P0")
+
+            with _req.urlopen(f"http://127.0.0.1:{port}/api/agent/read?target=T002&lines=20", timeout=5) as resp:
+                read_res = _json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(read_res["ok"])
+            self.assertIn("Agent reply line 2", read_res["output"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        def _run_cli(argv: list[str]) -> str:
+            buf = _io.StringIO()
+            with (
+                _mock.patch.object(_cli, "load_config", return_value=self.cfg),
+                _mock.patch.object(_cli, "HerdrClient", return_value=herdr),
+                _redirect_stdout(buf),
+            ):
+                rc = _cli.main(argv)
+            self.assertEqual(rc, 0)
+            return buf.getvalue()
+
+        send_out = _json.loads(_run_cli(["send", "T002", "请补充边界说明"]))
+        self.assertEqual(send_out["target"], fw["agent_name"])
+        self.assertIn("请补充边界说明", herdr.prompt_calls[-1][1])
+
+        read_out = _json.loads(_run_cli(["read", "T002", "--lines", "20", "--json"]))
+        self.assertIn("Agent reply line 1", read_out["output"])
+
+        res_out = _json.loads(_run_cli(["results", "T002", "--json"]))
+        self.assertTrue(any(d["name"] == "SUMMARY.md" for d in res_out["deliverables"]))
+
+        art_text = _run_cli(["artifact", "T002", "SUMMARY.md"])
+        self.assertIn("All green.", art_text)
+
+        fw_close_out = _json.loads(_run_cli(["followup-close", "T002", "--summary", "done via bot"]))
+        self.assertEqual(fw_close_out["status"], "done")
+
+        sub1 = _json.loads(_run_cli(["submit", "--no-coordinator", "--repo", "PRIO_REPO", "--priority", "P0", "--request-id", "chat-msg-99", "--title", "Bot task", "desc"]))
+        sub2 = _json.loads(_run_cli(["submit", "--no-coordinator", "--repo", "PRIO_REPO", "--priority", "P0", "--request-id", "chat-msg-99", "--title", "Bot task", "desc"]))
+        self.assertEqual(sub1["id"], sub2["id"])
+        self.assertEqual(sub1["priority"], 0)
+
+    def test_context_hub_injection_test_review_and_scope_violations(self) -> None:
+        import json as _json
+        import threading as _threading
+        import urllib.request as _req
+
+        from herdr_fleet.config import RepoConfig
+        from herdr_fleet.contexts import (
+            build_planner_context_bundle,
+            build_worker_context_bundle,
+            delete_context,
+            list_contexts,
+            save_context,
+        )
+        from herdr_fleet.orchestrator import (
+            correct_subtask,
+            record_test_review,
+            submit_test_plan,
+        )
+
+        docs = list_contexts(self.cfg.contexts_dir)
+        self.assertTrue(any(d.id == "global-principles" and d.layer == "global" for d in docs))
+        self.assertTrue(any(d.id == "backend-architecture" and d.layer == "module" for d in docs))
+
+        save_context(
+            self.cfg.contexts_dir,
+            {
+                "id": "backend-runtime-boundary",
+                "title": "后端控制面与隔离运行时边界",
+                "layer": "module",
+                "summary": "控制面负责调度鉴权，隔离运行时负责用户工作区执行",
+                "repos": ["BACKEND_REPO"],
+                "path_patterns": ["crates/sandbox/**"],
+                "keywords": ["control-plane", "sandbox", "runtime"],
+                "inject_to": "both",
+                "priority": 15,
+                "enabled": True,
+                "content": "DO: 用户代码构建放隔离运行时；DON'T: 禁止在控制面直接执行用户构建。",
+            },
+        )
+
+        planner_bundle = build_planner_context_bundle(
+            self.cfg.contexts_dir,
+            task_repo="BACKEND_REPO",
+            title="改造沙箱执行链路",
+            description="需要区分 control-plane 与 sandbox runtime 职责",
+        )
+        planner_ids = [c["id"] for c in planner_bundle["injected"]]
+        self.assertIn("global-principles", planner_ids)
+        self.assertIn("backend-runtime-boundary", planner_ids)
+        self.assertIn("禁止在控制面直接执行用户构建", planner_bundle["markdown"])
+
+        worker_bundle = build_worker_context_bundle(
+            self.cfg.contexts_dir,
+            repo="BACKEND_REPO",
+            write_scope=["crates/sandbox/src/runner.rs"],
+            declared_modules=["backend-runtime-boundary"],
+            title="实现 sandbox runner",
+            prompt_text="完成隔离运行时调用",
+        )
+        worker_ids = [c["id"] for c in worker_bundle["injected"]]
+        self.assertIn("global-principles", worker_ids)
+        self.assertIn("backend-runtime-boundary", worker_ids)
+
+        repo_path = self.tmp_path / "backend_repo"
+        repo_path.mkdir()
+        subprocess.run(["git", "-C", str(repo_path), "init", "-b", "main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_path), "config", "user.email", "t@t.com"], check=True)
+        subprocess.run(["git", "-C", str(repo_path), "config", "user.name", "T"], check=True)
+        (repo_path / "crates" / "sandbox" / "src").mkdir(parents=True)
+        (repo_path / "crates" / "sandbox" / "src" / "runner.rs").write_text("// init\n", encoding="utf-8")
+        (repo_path / "crates" / "other").mkdir(parents=True)
+        (repo_path / "crates" / "other" / "unrelated.rs").write_text("// other\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo_path), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo_path), "commit", "-m", "init"], check=True, capture_output=True)
+
+        self.cfg.repos["BACKEND_REPO"] = RepoConfig(name="BACKEND_REPO", path=repo_path, default_base="main")
+        self.cfg.auto_cleanup_done_worktree = False
+        self.cfg.auto_close_done_agent = False
+
+        herdr = FakeHerdrClient()
+        with FleetDB(self.cfg.db_path) as db:
+            task = submit_task(
+                self.cfg,
+                db,
+                herdr,  # type: ignore[arg-type]
+                title="后端沙箱改造",
+                repo="BACKEND_REPO",
+                description="区分 control-plane 与 sandbox runtime 逻辑",
+                mode="planner",
+            )
+            planner_brief = (self.cfg.briefs_dir / f"{task['id']}-planner.md").read_text(encoding="utf-8")
+            self.assertIn("backend-runtime-boundary", planner_brief)
+            self.assertIn("禁止在控制面直接执行用户构建", planner_brief)
+
+            apply_plan(
+                self.cfg,
+                db,
+                task["id"],
+                {
+                    "subtasks": [
+                        {
+                            "id": "s1",
+                            "title": "实现 sandbox runner",
+                            "repo": "BACKEND_REPO",
+                            "modules": ["backend-runtime-boundary"],
+                            "scope_summary": "仅修改 crates/sandbox/src/runner.rs，不碰 crates/other",
+                            "write_scope": ["crates/sandbox/src/runner.rs"],
+                            "depends_on": [],
+                            "profile": "architect",
+                            "prompt": "实现 runner",
+                            "test_cases": [
+                                {
+                                    "id": "TC-01",
+                                    "title": "任务路由至隔离运行时",
+                                    "scenario": "提交用户代码任务",
+                                    "expected": "调用隔离运行时 API 而非控制面本地执行",
+                                    "kind": "unit",
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+            disp = dispatch_ready(self.cfg, db, herdr, task_id=task["id"])  # type: ignore[arg-type]
+            self.assertEqual(len(disp["launched"]), 1)
+
+            sub = db.get_subtask(f"{task['id']}-s1")
+            assert sub is not None
+            self.assertEqual(sub["modules"], ["backend-runtime-boundary"])
+            self.assertIn("crates/sandbox/src/runner.rs", sub["scope_summary"])
+            self.assertTrue(any(c["id"] == "backend-runtime-boundary" for c in sub["injected_contexts"]))
+            worker_brief = (self.cfg.briefs_dir / f"{task['id']}-s1.md").read_text(encoding="utf-8")
+            self.assertIn("禁止在控制面直接执行用户构建", worker_brief)
+            self.assertIn("herdr-fleet test-plan", worker_brief)
+
+            tp_res = submit_test_plan(
+                self.cfg,
+                db,
+                herdr,  # type: ignore[arg-type]
+                subtask_id=sub["id"],
+                test_cases=[
+                    {
+                        "id": "TC-02",
+                        "title": "异常超时自动销毁隔离工作区",
+                        "scenario": "运行时执行超时",
+                        "expected": "清理工作区并返回超时错误",
+                        "kind": "integration",
+                    }
+                ],
+            )
+            self.assertEqual(tp_res["test_cases_count"], 2)
+            self.assertTrue(tp_res["review"]["started"])
+            review_brief = (self.cfg.briefs_dir / f"{tp_res['review']['review_subtask_id']}.md").read_text(encoding="utf-8")
+            self.assertIn("禁止在控制面直接执行用户构建", review_brief)
+            self.assertIn("TC-02", review_brief)
+
+            rev_res = record_test_review(
+                self.cfg,
+                db,
+                herdr,  # type: ignore[arg-type]
+                subtask_id=sub["id"],
+                status="needs_revision",
+                comment="需补一条验证控制面不触发本地构建的负向测试",
+                add_tests=[{"id": "TC-R1", "title": "控制面拒绝直接本地构建", "expected": "返回拒绝错误"}],
+            )
+            self.assertTrue(rev_res["delivered"])
+            self.assertEqual(len(rev_res["closed_reviewers"]), 1)
+            self.assertIn("控制面拒绝直接本地构建", herdr.prompt_calls[-1][1])
+
+            cor_res = correct_subtask(
+                self.cfg,
+                db,
+                herdr,  # type: ignore[arg-type]
+                subtask_id=sub["id"],
+                message="再覆盖重试幂等性",
+                add_tests=[{"id": "TC-U1", "title": "重复请求不创建重复隔离工作区", "expected": "复用已有 sandbox_id"}],
+            )
+            self.assertTrue(cor_res["delivered"])
+            self.assertIn("TC-U1", herdr.prompt_calls[-1][1])
+
+            wt = Path(sub["worktree_path"])
+            (wt / "crates" / "sandbox" / "src" / "runner.rs").write_text("// updated\n", encoding="utf-8")
+            (wt / "crates" / "other" / "unrelated.rs").write_text("// oops out of scope\n", encoding="utf-8")
+            blk = report_subtask(
+                self.cfg,
+                db,
+                herdr,  # type: ignore[arg-type]
+                subtask_id=sub["id"],
+                status="blocked",
+                summary="范围越界：需改 crates/other/unrelated.rs；原因：同步更新共享签名",
+                auto_dispatch=False,
+            )
+            self.assertEqual(blk["subtask"]["scope_violations"], ["crates/other/unrelated.rs"])
+
+            rep = report_subtask(
+                self.cfg,
+                db,
+                herdr,  # type: ignore[arg-type]
+                subtask_id=sub["id"],
+                status="done",
+                summary="完成 sandbox runner",
+                artifacts=["crates/sandbox/src/runner.rs"],
+                test_results=[
+                    {"id": "TC-01", "status": "pass", "evidence": "cargo test tc_01 ok"},
+                    {"id": "TC-U1", "status": "pass", "evidence": "cargo test tc_u1 ok"},
+                ],
+                auto_dispatch=False,
+            )
+            sub_after = rep["subtask"]
+            self.assertEqual(sub_after["scope_violations"], [])
+            tc_map = {t["id"]: t for t in sub_after["test_cases"]}
+            self.assertEqual(tc_map["TC-01"]["status"], "pass")
+            self.assertEqual(tc_map["TC-U1"]["source"], "user")
+            self.assertEqual(tc_map["TC-U1"]["status"], "pass")
+
+        srv = create_server(self.cfg, host="127.0.0.1", port=0, herdr=herdr)  # type: ignore[arg-type]
+        port = srv.server_address[1]
+        th = _threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with _req.urlopen(f"http://127.0.0.1:{port}/api/contexts", timeout=5) as resp:
+                ctx_list = _json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(ctx_list["ok"])
+            self.assertTrue(any(c["id"] == "backend-runtime-boundary" for c in ctx_list["contexts"]))
+
+            prev_req = _req.Request(
+                f"http://127.0.0.1:{port}/api/context/preview",
+                data=_json.dumps({"role": "planner", "repo": "BACKEND_REPO", "description": "sandbox runtime"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _req.urlopen(prev_req, timeout=5) as resp:
+                prev_res = _json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(prev_res["ok"])
+            self.assertTrue(any(c["id"] == "backend-runtime-boundary" for c in prev_res["injected"]))
+
+            del_req = _req.Request(
+                f"http://127.0.0.1:{port}/api/context/delete",
+                data=_json.dumps({"id": "backend-runtime-boundary"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _req.urlopen(del_req, timeout=5) as resp:
+                del_res = _json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(del_res["ok"])
+            self.assertFalse(delete_context(self.cfg.contexts_dir, "backend-runtime-boundary"))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_repo_matrix_add_edit_remove_hot_reload(self) -> None:
+        import json as _json
+        import threading as _threading
+        import urllib.request as _req
+
+        from herdr_fleet.config import load_config
+
+        herdr = FakeHerdrClient()
+        srv = create_server(self.cfg, host="127.0.0.1", port=0, herdr=herdr)  # type: ignore[arg-type]
+        port = srv.server_address[1]
+        th = _threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            new_repo_dir = self.tmp_path / "custom_srv"
+            new_repo_dir.mkdir()
+            add_req = _req.Request(
+                f"http://127.0.0.1:{port}/api/repo/save",
+                data=_json.dumps(
+                    {
+                        "name": "custom_srv",
+                        "path": str(new_repo_dir),
+                        "default_base": "develop",
+                        "build_hint": "cargo test",
+                        "env": "CARGO_TARGET_DIR=/tmp/custom_target\nRUST_LOG=info",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _req.urlopen(add_req, timeout=5) as resp:
+                add_res = _json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(add_res["ok"])
+            self.assertIn("custom_srv", self.cfg.repos)
+            self.assertEqual(self.cfg.repos["custom_srv"].env["CARGO_TARGET_DIR"], "/tmp/custom_target")
+
+            reloaded = load_config(self.cfg.config_path, self.cfg.state_dir)
+            self.assertIn("custom_srv", reloaded.repos)
+            self.assertIn("core-app", reloaded.repos)
+            self.assertIn("architect", reloaded.profiles)
+            self.assertIn("# herdr-fleet configuration", self.cfg.config_path.read_text(encoding="utf-8"))
+
+            for target_repo in ("backend-svc", "custom_srv"):
+                del_req = _req.Request(
+                    f"http://127.0.0.1:{port}/api/repo/delete",
+                    data=_json.dumps({"name": target_repo}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with _req.urlopen(del_req, timeout=5) as resp:
+                    del_res = _json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(del_res["ok"])
+                self.assertNotIn(target_repo, self.cfg.repos)
+
+            self.assertTrue(new_repo_dir.exists())
+            reloaded2 = load_config(self.cfg.config_path, self.cfg.state_dir)
+            self.assertNotIn("backend-svc", reloaded2.repos)
+            self.assertNotIn("custom_srv", reloaded2.repos)
+            self.assertIn("core-app", reloaded2.repos)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

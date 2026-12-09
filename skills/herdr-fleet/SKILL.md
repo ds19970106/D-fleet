@@ -70,15 +70,41 @@ description: Use herdr-fleet to submit, decompose, and dispatch parallel multi-r
      herdr-fleet digest [T001]
      ```
 
-5. **Pause/resume, follow-up, merge-push, and cleanup**
+5. **Context Hub, test-case review, and mid-flight corrections**
+   - Manage Global & Module architectural contexts (`~/.config/herdr-fleet/contexts/*.md`) automatically injected into Planners and Workers:
+     ```bash
+     herdr-fleet context list
+     herdr-fleet context set backend-architecture --layer module --repos backend-svc --keywords api,sandbox --content "..."
+     herdr-fleet context preview --role planner --repo CROSS --description "Refactor runtime boundary"
+     ```
+   - Publish worker test cases (triggers non-blocking full-context review) or send live mid-flight corrections:
+     ```bash
+     herdr-fleet test-plan T001-s1 --file local/T001-s1/test_plan.json
+     herdr-fleet test-review T001-s1 --trigger
+     herdr-fleet correct T001-s1 --add-test "Verify runtime isolation boundary" "Keep execution logic inside isolated runtime"
+     ```
+
+6. **Priority, repo matrix, pause/resume, interactive control, merge-push, and cleanup**
+   - Adjust task priority (`P0` urgent -> `P3` low) or manage repos live without restarting the web daemon:
+     ```bash
+     herdr-fleet priority T001 P0
+     herdr-fleet repo add my-svc ~/workspace/my-svc --base main
+     herdr-fleet repo remove my-svc
+     ```
    - Pause an active task (closes running worker/planner tabs while preserving all worktrees and edits) and resume it later:
      ```bash
      herdr-fleet pause T001
      herdr-fleet resume T001 [--no-dispatch]
+     herdr-fleet resume-subtask T001-s2 "Continue remaining checks"
      ```
-   - Open a derived follow-up conversation anchored to a deliverable:
+   - Interact with running agents, inspect results/artifacts, or open/close a derived follow-up conversation:
      ```bash
+     herdr-fleet send T001 "Check edge cases"
+     herdr-fleet read T001 --lines 80
+     herdr-fleet results T001 --json
+     herdr-fleet artifact T001 path/to/output.md
      herdr-fleet followup T001 --doc path/to/output.md "Follow-up question"
+     herdr-fleet followup-close T001
      ```
    - Launch a merge-push subagent to merge `fleet/<task_id>-integration` into the target branch and push:
      ```bash

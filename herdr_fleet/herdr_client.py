@@ -35,19 +35,18 @@ def snapshot_via_socket(socket_path: Path | None = None, timeout: float = 0.8) -
         "params": {},
     }
     try:
-        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        client.settimeout(timeout)
-        client.connect(str(sock_path))
-        client.sendall((json.dumps(req) + "\n").encode("utf-8"))
-        chunks: list[bytes] = []
-        while True:
-            data = client.recv(65536)
-            if not data:
-                break
-            chunks.append(data)
-            if b"\n" in data:
-                break
-        client.close()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(str(sock_path))
+            client.sendall((json.dumps(req) + "\n").encode("utf-8"))
+            chunks: list[bytes] = []
+            while True:
+                data = client.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data:
+                    break
         raw = b"".join(chunks).decode("utf-8").splitlines()[0]
         parsed = json.loads(raw)
         if "result" in parsed and isinstance(parsed["result"], dict):

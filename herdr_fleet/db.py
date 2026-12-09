@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     description TEXT NOT NULL DEFAULT '',
     attachments TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'planning',
+    priority INTEGER NOT NULL DEFAULT 2,
     workspace_id TEXT,
     planner_agent_name TEXT,
     planner_pane_id TEXT,
@@ -52,6 +53,15 @@ CREATE TABLE IF NOT EXISTS subtasks (
     herdr_status TEXT NOT NULL DEFAULT 'unassigned',
     status TEXT NOT NULL DEFAULT 'pending',
     subtask_kind TEXT NOT NULL DEFAULT 'task',
+    modules TEXT NOT NULL DEFAULT '[]',
+    scope_summary TEXT NOT NULL DEFAULT '',
+    injected_contexts TEXT NOT NULL DEFAULT '[]',
+    test_cases TEXT NOT NULL DEFAULT '[]',
+    test_review_status TEXT NOT NULL DEFAULT '',
+    test_review_summary TEXT NOT NULL DEFAULT '',
+    test_review_round INTEGER NOT NULL DEFAULT 0,
+    corrections TEXT NOT NULL DEFAULT '[]',
+    scope_violations TEXT NOT NULL DEFAULT '[]',
     summary TEXT NOT NULL DEFAULT '',
     artifacts TEXT NOT NULL DEFAULT '[]',
     check_result TEXT NOT NULL DEFAULT '',
@@ -94,6 +104,28 @@ CREATE INDEX IF NOT EXISTS idx_subtasks_pane_id ON subtasks(pane_id);
 """
 
 
+def normalize_priority(raw: int | str | None, default: int = 2) -> int:
+    """Normalize task priority to integer 0..3 (P0=urgent/highest, P1=high, P2=normal, P3=low)."""
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid priority: {raw!r}")
+    if isinstance(raw, int):
+        if 0 <= raw <= 3:
+            return raw
+        raise ValueError(f"Priority must be between 0 (P0) and 3 (P3), got {raw}")
+    s = str(raw).strip().lower()
+    aliases = {
+        "0": 0, "p0": 0, "urgent": 0, "critical": 0, "紧急": 0, "最高": 0,
+        "1": 1, "p1": 1, "high": 1, "高": 1, "高优": 1,
+        "2": 2, "p2": 2, "normal": 2, "medium": 2, "default": 2, "普通": 2, "中": 2,
+        "3": 3, "p3": 3, "low": 3, "低": 3, "低优": 3,
+    }
+    if s in aliases:
+        return aliases[s]
+    raise ValueError(f"Invalid priority '{raw}'. Expected P0..P3 (or 0..3)")
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -122,6 +154,129 @@ def _parse_json_list(raw: str | None) -> list[str]:
     return []
 
 
+def _parse_json_objects(raw: str | None) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    try:
+        val = json.loads(raw)
+        if isinstance(val, list):
+            return [x for x in val if isinstance(x, dict)]
+    except json.JSONDecodeError:
+        pass
+    return []
+
+
+VALID_TEST_CASE_STATUSES = ("planned", "drafted", "pass", "fail", "skipped", "revised")
+
+
+def normalize_test_cases(raw: Any, *, default_source: str = "worker") -> list[dict[str, Any]]:
+    """Normalize a list of test case dicts/strings into structured canonical records."""
+    if not raw:
+        return []
+    items = raw if isinstance(raw, list) else [raw]
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(items, start=1):
+        if isinstance(item, str):
+            text = item.strip()
+            if not text:
+                continue
+            tc_id = f"TC-{idx:02d}"
+            while tc_id in seen_ids:
+                idx += 1
+                tc_id = f"TC-{idx:02d}"
+            seen_ids.add(tc_id)
+            out.append(
+                {
+                    "id": tc_id,
+                    "title": text[:140],
+                    "scenario": text,
+                    "expected": "",
+                    "kind": "unit",
+                    "status": "planned" if default_source == "planner" else "drafted",
+                    "evidence": "",
+                    "source": default_source,
+                    "review_note": "",
+                }
+            )
+            continue
+        if not isinstance(item, dict):
+            continue
+        raw_id = str(item.get("id") or "").strip()
+        if not raw_id:
+            n = idx
+            raw_id = f"TC-{n:02d}"
+            while raw_id in seen_ids:
+                n += 1
+                raw_id = f"TC-{n:02d}"
+        seen_ids.add(raw_id)
+        title = str(item.get("title") or item.get("name") or item.get("scenario") or raw_id).strip()
+        scenario = str(item.get("scenario") or item.get("description") or item.get("given") or "").strip()
+        expected = str(item.get("expected") or item.get("assert") or item.get("assertion") or "").strip()
+        kind = str(item.get("kind") or item.get("type") or "unit").strip().lower() or "unit"
+        status = str(item.get("status") or ("planned" if default_source == "planner" else "drafted")).strip().lower()
+        if status == "passed":
+            status = "pass"
+        elif status == "failed":
+            status = "fail"
+        if status not in VALID_TEST_CASE_STATUSES:
+            status = "drafted"
+        source = str(item.get("source") or default_source).strip().lower() or default_source
+        out.append(
+            {
+                "id": raw_id,
+                "title": title,
+                "scenario": scenario,
+                "expected": expected,
+                "kind": kind,
+                "status": status,
+                "evidence": str(item.get("evidence") or item.get("output") or "").strip(),
+                "source": source,
+                "review_note": str(item.get("review_note") or "").strip(),
+            }
+        )
+    return out
+
+
+def merge_test_cases(
+    existing: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+    *,
+    preserve_user_cases: bool = True,
+) -> list[dict[str, Any]]:
+    """Merge incoming test cases into existing ones by ID, preserving user/reviewer pinned cases."""
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for tc in existing or []:
+        cid = str(tc.get("id") or "").strip()
+        if not cid:
+            continue
+        merged[cid] = dict(tc)
+        order.append(cid)
+
+    for inc in incoming or []:
+        cid = str(inc.get("id") or "").strip()
+        if not cid:
+            continue
+        if cid in merged:
+            prev = merged[cid]
+            updated = dict(prev)
+            for k in ("title", "scenario", "expected", "kind", "status", "evidence", "review_note"):
+                val = inc.get(k)
+                if val is not None and str(val).strip() != "":
+                    updated[k] = val
+            # Preserve user/reviewer ownership if previously pinned
+            if preserve_user_cases and prev.get("source") in ("user", "reviewer"):
+                updated["source"] = prev["source"]
+            elif inc.get("source"):
+                updated["source"] = inc["source"]
+            merged[cid] = updated
+        else:
+            merged[cid] = dict(inc)
+            order.append(cid)
+    return [merged[cid] for cid in order]
+
+
 class FleetDB:
     def __init__(self, db_path: Path):
         self.db_path = db_path
@@ -140,6 +295,7 @@ class FleetDB:
         }
         task_additions = {
             "attachments": "TEXT NOT NULL DEFAULT '[]'",
+            "priority": "INTEGER NOT NULL DEFAULT 2",
             "planner_agent_name": "TEXT",
             "planner_pane_id": "TEXT",
             "planner_tab_id": "TEXT",
@@ -159,6 +315,15 @@ class FleetDB:
             "integration_branch": "TEXT",
             "merged_commit": "TEXT",
             "subtask_kind": "TEXT NOT NULL DEFAULT 'task'",
+            "modules": "TEXT NOT NULL DEFAULT '[]'",
+            "scope_summary": "TEXT NOT NULL DEFAULT ''",
+            "injected_contexts": "TEXT NOT NULL DEFAULT '[]'",
+            "test_cases": "TEXT NOT NULL DEFAULT '[]'",
+            "test_review_status": "TEXT NOT NULL DEFAULT ''",
+            "test_review_summary": "TEXT NOT NULL DEFAULT ''",
+            "test_review_round": "INTEGER NOT NULL DEFAULT 0",
+            "corrections": "TEXT NOT NULL DEFAULT '[]'",
+            "scope_violations": "TEXT NOT NULL DEFAULT '[]'",
         }
         for col, spec in additions.items():
             if col not in existing:
@@ -191,19 +356,22 @@ class FleetDB:
         status: str = "planning",
         attachments: list[str] | None = None,
         dedup_key: str | None = None,
+        priority: int | str = 2,
     ) -> dict[str, Any]:
         tid = task_id or self.next_task_id()
         now = utc_now()
+        prio = normalize_priority(priority)
         att_list = [str(x) for x in (attachments or []) if str(x).strip()]
         self.conn.execute(
             """
-            INSERT INTO tasks (id, title, repo, description, attachments, status, dedup_key, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (id, title, repo, description, attachments, status, priority, dedup_key, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (tid, title, repo, description, json.dumps(att_list, ensure_ascii=False), status, dedup_key, now, now),
+            (tid, title, repo, description, json.dumps(att_list, ensure_ascii=False), status, prio, dedup_key, now, now),
         )
         att_note = f" ({len(att_list)} attachment(s))" if att_list else ""
-        self.add_event("task_created", f"Created task {tid} ({repo}): {title}{att_note}", task_id=tid)
+        prio_note = f" [P{prio}]" if prio != 2 else ""
+        self.add_event("task_created", f"Created task {tid}{prio_note} ({repo}): {title}{att_note}", task_id=tid)
         self.conn.commit()
         return self.get_task(tid)  # type: ignore[return-value]
 
@@ -261,6 +429,9 @@ class FleetDB:
     def _hydrate_task(self, row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d["attachments"] = _parse_json_list(d.get("attachments"))
+        prio = int(d["priority"]) if d.get("priority") is not None else 2
+        d["priority"] = prio
+        d["priority_label"] = f"P{prio}"
         return d
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
@@ -283,6 +454,8 @@ class FleetDB:
             return
         if "attachments" in fields and isinstance(fields["attachments"], list):
             fields["attachments"] = json.dumps(fields["attachments"], ensure_ascii=False)
+        if "priority" in fields:
+            fields["priority"] = normalize_priority(fields["priority"])
         fields["updated_at"] = utc_now()
         cols = ", ".join(f"{k} = ?" for k in fields)
         vals = list(fields.values()) + [task_id]
@@ -309,6 +482,16 @@ class FleetDB:
                 max_num = max(max_num, int(sid[len(prefix):]))
         return f"{prefix}{max_num + 1}"
 
+    def next_test_review_id(self, subtask_id: str) -> str:
+        prefix = f"{subtask_id}-tr"
+        rows = self.conn.execute("SELECT id FROM subtasks WHERE id LIKE ?", (f"{prefix}%",)).fetchall()
+        max_num = 0
+        for r in rows:
+            sid = str(r["id"])
+            if sid.startswith(prefix) and sid[len(prefix):].isdigit():
+                max_num = max(max_num, int(sid[len(prefix):]))
+        return f"{prefix}{max_num + 1}"
+
     def upsert_subtask(
         self,
         subtask_id: str,
@@ -323,18 +506,25 @@ class FleetDB:
         prompt: str = "",
         verify_cmd: str = "",
         subtask_kind: str = "task",
+        modules: list[str] | None = None,
+        scope_summary: str = "",
+        test_cases: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         existing = self.get_subtask(subtask_id)
         ws_json = json.dumps(write_scope or [], ensure_ascii=False)
         dep_json = json.dumps(depends_on or [], ensure_ascii=False)
+        mod_json = json.dumps([str(m).strip() for m in (modules or []) if str(m).strip()], ensure_ascii=False)
+        norm_tcs = normalize_test_cases(test_cases or [], default_source="planner")
         if existing:
+            merged_tcs = merge_test_cases(existing.get("test_cases") or [], norm_tcs) if norm_tcs else (existing.get("test_cases") or [])
+            tc_json = json.dumps(merged_tcs, ensure_ascii=False)
             self.conn.execute(
                 """
                 UPDATE subtasks
                 SET title = ?, repo = ?, base_branch = ?, write_scope = ?,
                     depends_on = ?, profile = ?, prompt = ?, verify_cmd = ?,
-                    subtask_kind = ?, updated_at = ?
+                    subtask_kind = ?, modules = ?, scope_summary = ?, test_cases = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -347,17 +537,22 @@ class FleetDB:
                     prompt,
                     verify_cmd,
                     subtask_kind,
+                    mod_json,
+                    scope_summary or existing.get("scope_summary") or "",
+                    tc_json,
                     now,
                     subtask_id,
                 ),
             )
         else:
+            tc_json = json.dumps(norm_tcs, ensure_ascii=False)
             self.conn.execute(
                 """
                 INSERT INTO subtasks (
                     id, task_id, title, repo, base_branch, write_scope,
-                    depends_on, profile, prompt, verify_cmd, subtask_kind, status, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                    depends_on, profile, prompt, verify_cmd, subtask_kind,
+                    modules, scope_summary, test_cases, status, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
                 """,
                 (
                     subtask_id,
@@ -371,6 +566,9 @@ class FleetDB:
                     prompt,
                     verify_cmd,
                     subtask_kind,
+                    mod_json,
+                    scope_summary,
+                    tc_json,
                     now,
                 ),
             )
@@ -383,6 +581,12 @@ class FleetDB:
         d["depends_on"] = _parse_json_list(d.get("depends_on"))
         d["waiting_on"] = _parse_json_list(d.get("waiting_on"))
         d["artifacts"] = _parse_json_list(d.get("artifacts"))
+        d["modules"] = _parse_json_list(d.get("modules"))
+        d["injected_contexts"] = _parse_json_objects(d.get("injected_contexts"))
+        d["test_cases"] = _parse_json_objects(d.get("test_cases"))
+        d["corrections"] = _parse_json_objects(d.get("corrections"))
+        d["scope_violations"] = _parse_json_list(d.get("scope_violations"))
+        d["test_review_round"] = int(d.get("test_review_round") or 0)
         return d
 
     def get_subtask(self, subtask_id: str) -> dict[str, Any] | None:
@@ -403,7 +607,17 @@ class FleetDB:
     def update_subtask(self, subtask_id: str, **fields: Any) -> None:
         if not fields:
             return
-        for key in ("write_scope", "depends_on", "waiting_on", "artifacts"):
+        for key in (
+            "write_scope",
+            "depends_on",
+            "waiting_on",
+            "artifacts",
+            "modules",
+            "injected_contexts",
+            "test_cases",
+            "corrections",
+            "scope_violations",
+        ):
             if key in fields and isinstance(fields[key], list):
                 fields[key] = json.dumps(fields[key], ensure_ascii=False)
         fields["updated_at"] = utc_now()

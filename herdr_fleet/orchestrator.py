@@ -42,7 +42,12 @@ def _dispatch_file_lock(cfg: FleetConfig, *, blocking: bool = True) -> Iterator[
         fh.close()
 
 from .config import FleetConfig, ProfileConfig, RepoConfig
-from .db import FleetDB, utc_now
+from .contexts import (
+    build_planner_context_bundle,
+    build_worker_context_bundle,
+    check_scope_violations,
+)
+from .db import FleetDB, merge_test_cases, normalize_priority, normalize_test_cases, utc_now
 from .git_ops import (
     archive_untracked_artifacts,
     auto_commit_pending_work,
@@ -63,11 +68,13 @@ from .herdr_client import HerdrClient, HerdrError
 from .prompts import (
     build_agent_attachment_prompt,
     build_coordinator_bootstrap_prompt,
+    build_correction_message,
     build_dependency_wakeup_prompt,
     build_followup_prompt,
     build_merge_push_prompt,
     build_planner_prompt,
     build_task_intake_prompt,
+    build_test_review_prompt,
     build_worker_prompt,
 )
 from .resources import HostResourceSnapshot, probe_host_resources
@@ -281,7 +288,6 @@ def validate_dag(
 
 
 def _default_exec_profile(cfg: FleetConfig) -> str:
-    """Resolve default profile when a plan item omits `profile`."""
     if "fast-exec" in cfg.profiles:
         return "fast-exec"
     for name, prof in cfg.profiles.items():
@@ -330,6 +336,10 @@ def apply_plan(
             else:
                 deps.append(normalize_subtask_id(task_id, ds))
         write_scope = [str(x) for x in (item.get("write_scope") or [])]
+        raw_modules = item.get("modules") or []
+        modules = [str(m).strip() for m in raw_modules if str(m).strip()] if isinstance(raw_modules, list) else []
+        scope_summary = str(item.get("scope_summary") or item.get("scope") or "").strip()
+        test_cases = normalize_test_cases(item.get("test_cases") or [], default_source="planner")
         normalized.append(
             {
                 "id": sid,
@@ -341,6 +351,9 @@ def apply_plan(
                 "profile": profile_name,
                 "prompt": str(item.get("prompt") or item.get("title") or ""),
                 "verify_cmd": str(item.get("verify_cmd") or ""),
+                "modules": modules,
+                "scope_summary": scope_summary,
+                "test_cases": test_cases,
             }
         )
 
@@ -360,6 +373,9 @@ def apply_plan(
                 profile=s["profile"],
                 prompt=s["prompt"],
                 verify_cmd=s["verify_cmd"],
+                modules=s["modules"],
+                scope_summary=s["scope_summary"],
+                test_cases=s["test_cases"],
             )
         )
     db.add_event("plan_applied", f"Applied plan with {len(saved)} subtasks", task_id=task_id)
@@ -625,6 +641,7 @@ def select_dispatchable_subtasks(
     pool_states: dict[str, dict[str, Any]] | None = None,
     profile_usage: dict[str, dict[str, Any]] | None = None,
     paused_task_ids: set[str] | None = None,
+    task_priorities: dict[str, tuple[int, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """Pure work-conserving DAG + concurrency + usage-balancer + cooldown + spillover + write-scope scheduler.
 
@@ -652,8 +669,8 @@ def select_dispatchable_subtasks(
 
     running_scopes_by_repo: dict[str, list[tuple[str, list[str]]]] = {}
     for s in active:
-        # Derived follow-up chats are interactive read/discussion sessions and must not lock whole repos
-        if s.get("subtask_kind", "task") == "followup":
+        # Derived follow-up chats & read-only test-review tabs must not lock whole repos
+        if s.get("subtask_kind", "task") in ("followup", "test_review"):
             continue
         running_scopes_by_repo.setdefault(s["repo"], []).append((s["id"], s["write_scope"]))
 
@@ -664,9 +681,19 @@ def select_dispatchable_subtasks(
         s
         for s in all_subtasks
         if s["status"] in ("pending", "ready")
-        and s.get("subtask_kind", "task") != "followup"
+        and s.get("subtask_kind", "task") not in ("followup", "test_review")
         and (task_id is None or s["task_id"] == task_id)
     ]
+
+    # Priority-aware ordering: P0 (0) -> P1 (1) -> P2 (2) -> P3 (3), then older task first (FIFO)
+    if task_priorities:
+        candidates.sort(
+            key=lambda s: (
+                task_priorities.get(s["task_id"], (2, ""))[0],
+                task_priorities.get(s["task_id"], (2, ""))[1],
+                s["id"],
+            )
+        )
 
     paused_ids = paused_task_ids or set()
     for cand in candidates:
@@ -989,7 +1016,11 @@ def sync_with_herdr(
             role = (
                 "followup"
                 if s_kind == "followup"
-                else ("merge_push" if s_kind == "merge_push" else "worker")
+                else (
+                    "merge_push"
+                    if s_kind == "merge_push"
+                    else ("test_review" if s_kind == "test_review" else "worker")
+                )
             )
         elif plan_task:
             tok_profile = str(tokens.get("profile") or "")
@@ -1213,7 +1244,9 @@ def sync_with_herdr(
         t["status"] = status_now
 
         live_task_agents = [
-            a for a in view.agents if a["task_id"] == tid and a["role"] in ("worker", "planner", "followup", "merge_push")
+            a
+            for a in view.agents
+            if a["task_id"] == tid and a["role"] in ("worker", "planner", "followup", "merge_push", "test_review")
         ]
         core_subs = [s for s in t_subs if s.get("subtask_kind", "task") == "task"]
         followup_subs = [s for s in t_subs if s.get("subtask_kind") == "followup"]
@@ -1357,6 +1390,24 @@ def sync_with_herdr(
                 "subtasks": t_subs,
             }
         )
+
+    # Order tasks for clear visibility: active (by priority asc, newest first) -> paused (by priority) -> done/cancelled (newest first)
+    def _task_sort_key(item: dict[str, Any]) -> tuple[int, int, str]:
+        st = item.get("status") or ""
+        ds = item.get("display_status") or st
+        prio = int(item.get("priority", 2))
+        if st not in ("done", "cancelled", "paused") or ds in ("followup_working", "followup_blocked", "merging_push", "merge_push_blocked"):
+            bucket = 0
+        elif st == "paused":
+            bucket = 1
+        else:
+            bucket = 2
+            prio = 2  # Completed history sorted purely by recency
+        # Negate ISO timestamp via reverse char trick? No, sort in 2 stable passes or keep ID descending via separate sort
+        return (bucket, prio, "")
+
+    view.tasks.sort(key=lambda x: (str(x.get("created_at") or ""), str(x.get("id") or "")), reverse=True)
+    view.tasks.sort(key=_task_sort_key)
 
     # Aggregate live auth_pool utilization merged with DB usage/cooldown states
     pool_live_counts: dict[str, dict[str, int]] = {}
@@ -1602,7 +1653,18 @@ def spawn_planner(
             },
         )
         active_summary = format_active_scopes(db, exclude_task_id=task["id"])
-        brief_text = build_planner_prompt(task, cfg, active_summary)
+        ctx_bundle = build_planner_context_bundle(
+            cfg.contexts_dir,
+            task_repo=task["repo"],
+            title=task["title"],
+            description=task["description"],
+        )
+        brief_text = build_planner_prompt(
+            task,
+            cfg,
+            active_summary,
+            context_block=ctx_bundle["markdown"],
+        )
         brief_path = _write_brief(cfg, f"{task['id']}-planner.md", brief_text)
         _deliver_brief(herdr, agent_name, brief_path, f"请立即读取并执行任务 {task['id']} 的拆解任务书")
     except Exception:
@@ -1620,9 +1682,11 @@ def spawn_planner(
         planner_workspace_id=ws_id,
     )
     db.record_dispatch(eff_profile_name, profile.auth_pool)
+    ctx_ids = [c["id"] for c in (ctx_bundle.get("injected") or [])]
+    ctx_note = f" | contexts={','.join(ctx_ids)}" if ctx_ids else ""
     db.add_event(
         "planner_started",
-        f"Started parallel planner {agent_name} ({profile.label}) in {pane_id}",
+        f"Started parallel planner {agent_name} ({profile.label}) in {pane_id}{ctx_note}",
         task_id=task["id"],
     )
     return {
@@ -1646,9 +1710,10 @@ def dispatch_planners(
     snap = herdr.snapshot()
     live_panes = {p["pane_id"] for p in (snap.get("panes") or []) if p.get("pane_id")}
     launched: list[dict[str, Any]] = []
-    for t in reversed(db.list_tasks(include_done=False)):
-        if t["status"] != "planning":
-            continue
+    planning_tasks = [t for t in db.list_tasks(include_done=False) if t["status"] == "planning"]
+    # Launch higher-priority (P0 -> P3) planning tasks first, FIFO within same priority
+    planning_tasks.sort(key=lambda t: (int(t.get("priority", 2)), str(t.get("created_at") or ""), t["id"]))
+    for t in planning_tasks:
         if t.get("planner_pane_id") and t["planner_pane_id"] in live_panes:
             continue
         res = spawn_planner(cfg, db, herdr, t, resource_probe_fn=resource_probe_fn)
@@ -1712,10 +1777,12 @@ def submit_task(
     dedup_window_sec: int = 120,
     async_planner: bool = False,
     planner_profile: str = "",
+    priority: int | str = 2,
 ) -> dict[str, Any]:
     """Create a task with duplicate-submit protection and dispatch it to a parallel Planner."""
     if repo != "CROSS" and repo not in cfg.repos:
         raise ValueError(f"Unknown repo '{repo}'. Expected CROSS or one of {list(cfg.repos)}")
+    prio = normalize_priority(priority)
 
     with _SUBMIT_LOCK:
         existing = db.find_recent_duplicate_task(
@@ -1740,6 +1807,7 @@ def submit_task(
             description=description,
             attachments=attachments,
             dedup_key=dedup_key,
+            priority=prio,
         )
 
     if plan_file:
@@ -1776,7 +1844,17 @@ def submit_task(
             spawn_planner(cfg, db, herdr, task, planner_profile=planner_profile)
     elif effective_mode == "coordinator":
         coord = ensure_coordinator(cfg, herdr, focus=False)
-        brief_path = _write_brief(cfg, f"{task['id']}-intake.md", build_task_intake_prompt(task, cfg))
+        ctx_bundle = build_planner_context_bundle(
+            cfg.contexts_dir,
+            task_repo=task["repo"],
+            title=task["title"],
+            description=task["description"],
+        )
+        brief_path = _write_brief(
+            cfg,
+            f"{task['id']}-intake.md",
+            build_task_intake_prompt(task, cfg, context_block=ctx_bundle["markdown"]),
+        )
         _deliver_brief(herdr, coord["agent_name"], brief_path, f"请读取并拆解新任务 {task['id']}", settle_sec=0.0)
         db.add_event("sent_to_coordinator", f"Prompted {coord['agent_name']} to decompose {task['id']}", task_id=task["id"])
 
@@ -2072,6 +2150,128 @@ def resume_task(
         "already_running": False,
         "resumed_subtasks": resumed_subtasks,
         "dispatched": dispatched,
+    }
+
+
+def set_task_priority(
+    db: FleetDB,
+    task_id: str,
+    priority: int | str,
+) -> dict[str, Any]:
+    """Update a task's scheduling priority (P0..P3, lower number = higher priority)."""
+    task = db.get_task(task_id)
+    if not task:
+        raise ValueError(f"Task not found: {task_id}")
+    old_prio = int(task.get("priority", 2))
+    new_prio = normalize_priority(priority)
+    if new_prio != old_prio:
+        db.update_task(task_id, priority=new_prio)
+        db.add_event(
+            "task_priority_changed",
+            f"Changed priority of {task_id} from P{old_prio} to P{new_prio}",
+            task_id=task_id,
+        )
+    updated = db.get_task(task_id) or task
+    return {
+        "task_id": task_id,
+        "old_priority": old_prio,
+        "priority": new_prio,
+        "priority_label": f"P{new_prio}",
+        "task": updated,
+    }
+
+
+def resolve_live_target(
+    db: FleetDB,
+    herdr: HerdrClient,
+    raw_target: str,
+) -> tuple[str, str]:
+    """Resolve an agent name, pane_id, subtask_id, or task_id into (target_name_or_pane, pane_id)."""
+    ref = str(raw_target or "").strip()
+    if not ref:
+        raise ValueError("Target is required (agent name, pane_id, subtask_id, or task_id)")
+
+    snap = herdr.snapshot()
+    live_agents = snap.get("agents") or []
+    live_by_name = {str(a.get("name") or ""): str(a.get("pane_id") or "") for a in live_agents if a.get("name")}
+    live_by_pane = {str(a.get("pane_id") or ""): str(a.get("name") or a.get("pane_id") or "") for a in live_agents if a.get("pane_id")}
+
+    # 1. Direct agent name or pane_id match
+    if ref in live_by_name:
+        return ref, live_by_name[ref]
+    if ref in live_by_pane:
+        return live_by_pane[ref], ref
+
+    # 2. Subtask ID match
+    sub = db.get_subtask(ref)
+    if sub:
+        aname = str(sub.get("agent_name") or "")
+        pid = str(sub.get("pane_id") or "")
+        if aname and aname in live_by_name:
+            return aname, live_by_name[aname]
+        if pid and pid in live_by_pane:
+            return live_by_pane[pid], pid
+        raise ValueError(f"Subtask {ref} has no live Herdr agent right now")
+
+    # 3. Task ID match -> prefer active derived followup chat, else sole live agent of that task
+    task = db.get_task(ref)
+    if task:
+        t_subs = db.list_subtasks(ref)
+        live_followups = [
+            s for s in t_subs
+            if s.get("subtask_kind") == "followup"
+            and s.get("status") not in ("done", "failed")
+            and ((s.get("agent_name") in live_by_name) or (s.get("pane_id") in live_by_pane))
+        ]
+        if live_followups:
+            fw = live_followups[0]
+            aname = str(fw.get("agent_name") or "")
+            pid = str(fw.get("pane_id") or "")
+            return (aname or pid), (live_by_name.get(aname) or pid)
+
+        live_subs = [
+            s for s in t_subs
+            if (s.get("agent_name") in live_by_name) or (s.get("pane_id") in live_by_pane)
+        ]
+        if len(live_subs) == 1:
+            s0 = live_subs[0]
+            aname = str(s0.get("agent_name") or "")
+            pid = str(s0.get("pane_id") or "")
+            return (aname or pid), (live_by_name.get(aname) or pid)
+        if len(live_subs) > 1:
+            opts = ", ".join(f"{s['id']}({s.get('agent_name') or s.get('pane_id')})" for s in live_subs)
+            raise ValueError(f"Task {ref} has multiple live agents; specify one explicitly: {opts}")
+
+        p_name = str(task.get("planner_agent_name") or "")
+        p_pane = str(task.get("planner_pane_id") or "")
+        if p_name and p_name in live_by_name:
+            return p_name, live_by_name[p_name]
+        if p_pane and p_pane in live_by_pane:
+            return live_by_pane[p_pane], p_pane
+        raise ValueError(f"Task {ref} has no live agent right now (start a derived chat first with `herdr-fleet followup {ref}`)")
+
+    # Fallback: pass through to Herdr directly (e.g. unmanaged agent name)
+    return ref, ""
+
+
+def read_agent_output(
+    db: FleetDB,
+    herdr: HerdrClient,
+    raw_target: str,
+    *,
+    lines: int = 60,
+) -> dict[str, Any]:
+    """Read recent terminal output from a live agent/subtask/task pane."""
+    target_name, pane_id = resolve_live_target(db, herdr, raw_target)
+    if not pane_id:
+        raise ValueError(f"Could not resolve live pane_id for target '{raw_target}'")
+    clamped_lines = max(5, min(int(lines or 60), 300))
+    text = herdr.pane_read(pane_id, lines=clamped_lines)
+    return {
+        "target": target_name,
+        "pane_id": pane_id,
+        "lines": clamped_lines,
+        "output": text,
     }
 
 
@@ -2909,8 +3109,11 @@ def _dispatch_ready_unlocked(
 
     all_subtasks = db.list_subtasks()
     by_id = {s["id"]: s for s in all_subtasks}
-    paused_task_ids = {
-        t["id"] for t in db.list_tasks(include_done=False) if t.get("status") == "paused"
+    all_tasks = db.list_tasks(include_done=True)
+    paused_task_ids = {t["id"] for t in all_tasks if t.get("status") == "paused"}
+    task_priorities = {
+        t["id"]: (int(t.get("priority", 2)), str(t.get("created_at") or ""))
+        for t in all_tasks
     }
     pool_states = db.get_pool_states()
     profile_usage = db.get_profile_usage()
@@ -2922,6 +3125,7 @@ def _dispatch_ready_unlocked(
         pool_states=pool_states,
         profile_usage=profile_usage,
         paused_task_ids=paused_task_ids,
+        task_priorities=task_priorities,
     )
 
     probe_fn = resource_probe_fn or (lambda: probe_host_resources(cfg.guard))
@@ -3057,6 +3261,14 @@ def _dispatch_ready_unlocked(
                 )
 
                 sub_snapshot = {**sub, "branch": branch, "worktree_path": str(wt_path)}
+                worker_ctx = build_worker_context_bundle(
+                    cfg.contexts_dir,
+                    repo=repo.name,
+                    write_scope=sub["write_scope"],
+                    declared_modules=sub.get("modules") or [],
+                    title=sub["title"],
+                    prompt_text=sub["prompt"],
+                )
                 prompt_text = build_worker_prompt(
                     task,
                     sub_snapshot,
@@ -3064,6 +3276,7 @@ def _dispatch_ready_unlocked(
                     report_file,
                     upstream_handoffs=upstream_handoffs,
                     sibling_scopes=sibling_scopes,
+                    context_block=worker_ctx["markdown"],
                 )
                 brief_path = _write_brief(cfg, f"{sub['id']}.md", prompt_text)
                 _deliver_brief(herdr, agent_name, brief_path, f"请立即读取并严格执行子任务书 {sub['id']}")
@@ -3086,6 +3299,7 @@ def _dispatch_ready_unlocked(
                 worktree_path=str(wt_path),
                 integration_branch=integration_branch,
                 assigned_profile=eff_profile_name,
+                injected_contexts=worker_ctx["injected"],
                 agent_name=agent_name,
                 agent_kind=profile.kind,
                 pane_id=pane_id,
@@ -3242,6 +3456,454 @@ def _wake_ready_waiters(
     return woken
 
 
+def _detect_subtask_changed_files(
+    repo_path: Path,
+    base_ref: str,
+    head_ref: str = "HEAD",
+    *,
+    include_working_tree: bool = False,
+) -> list[str]:
+    """Return relative paths modified between base_ref and head_ref (optionally plus dirty working tree)."""
+    changed: list[str] = []
+    seen: set[str] = set()
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_path), "diff", "--name-only", f"{base_ref}...{head_ref}"],
+            capture_output=True,
+            text=True,
+            timeout=8.0,
+        )
+        if proc.returncode != 0:
+            proc = subprocess.run(
+                ["git", "-C", str(repo_path), "diff", "--name-only", f"{base_ref}..{head_ref}"],
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+            )
+        if proc.returncode == 0:
+            for ln in (proc.stdout or "").splitlines():
+                p = ln.strip()
+                if p and p not in seen:
+                    seen.add(p)
+                    changed.append(p)
+        if include_working_tree:
+            st = subprocess.run(
+                ["git", "-C", str(repo_path), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+            )
+            if st.returncode == 0:
+                for ln in (st.stdout or "").splitlines():
+                    if len(ln) < 4:
+                        continue
+                    raw_p = ln[3:].strip()
+                    if " -> " in raw_p:
+                        raw_p = raw_p.split(" -> ", 1)[1].strip()
+                    raw_p = raw_p.strip('"')
+                    if raw_p and not raw_p.startswith("local/") and raw_p not in seen:
+                        seen.add(raw_p)
+                        changed.append(raw_p)
+    except Exception:
+        pass
+    return changed
+
+
+def spawn_test_reviewer(
+    cfg: FleetConfig,
+    db: FleetDB,
+    herdr: HerdrClient,
+    subtask_id: str,
+    *,
+    profile_name: str = "",
+) -> dict[str, Any]:
+    """Spawn a lightweight non-blocking full-context Reviewer agent to verify a subtask's test cases."""
+    sub = db.get_subtask(subtask_id)
+    if not sub:
+        raise ValueError(f"Subtask not found: {subtask_id}")
+    task = db.get_task(sub["task_id"])
+    if not task:
+        raise ValueError(f"Task not found: {sub['task_id']}")
+
+    try:
+        snap = herdr.snapshot()
+        if not snap:
+            return {"started": False, "reason": "herdr not connected"}
+    except Exception as exc:
+        return {"started": False, "reason": f"herdr unavailable: {exc}"}
+
+    host_res = probe_host_resources(cfg.guard)
+    if not host_res.admitted:
+        return {"started": False, "reason": f"host resource guard: {', '.join(host_res.reasons)}"}
+
+    preferred = (
+        str(profile_name or "").strip()
+        or cfg.reviewer_profile
+        or cfg.planner_profile
+        or cfg.coordinator_profile
+    )
+    if preferred not in cfg.profiles:
+        preferred = cfg.planner_profile if cfg.planner_profile in cfg.profiles else cfg.coordinator_profile
+
+    pool_states = db.get_pool_states()
+    profile_usage = db.get_profile_usage()
+    eff_profile_name = _resolve_profile_slot(
+        cfg,
+        preferred,
+        {},
+        cfg.max_active_agents,
+        pool_counts={},
+        pool_states=pool_states,
+        profile_usage=profile_usage,
+    ) or preferred
+    profile = cfg.profiles.get(eff_profile_name) or cfg.profiles.get(cfg.planner_profile) or cfg.profiles.get(cfg.coordinator_profile)
+    if not profile:
+        return {"started": False, "reason": f"reviewer profile not found: {preferred}"}
+    eff_profile_name = profile.name
+
+    review_sub_id = db.next_test_review_id(subtask_id)
+    short_rid = review_sub_id.replace(f"{task['id']}-", "", 1)
+    agent_name = make_agent_name(task["id"], short_rid, profile.label)
+
+    planners_ws_id = ""
+    for ws in snap.get("workspaces") or []:
+        if ws.get("label") == "fleet-planners" and ws.get("workspace_id"):
+            planners_ws_id = ws["workspace_id"]
+            break
+
+    env = {
+        **profile.env,
+        "HERDR_FLEET_ROLE": "test_review",
+        "HERDR_FLEET_TASK": task["id"],
+        "HERDR_FLEET_SUBTASK": subtask_id,
+        "HERDR_FLEET_MODEL": profile.label,
+    }
+    created_ws = False
+    if planners_ws_id:
+        tab_id, pane_id = herdr.tab_create(
+            workspace_id=planners_ws_id,
+            cwd=Path.home(),
+            label=f"{short_rid}-rev",
+            env=env,
+            focus=False,
+        )
+        ws_id = planners_ws_id
+    else:
+        ws_id, tab_id, pane_id = herdr.workspace_create(
+            cwd=Path.home(),
+            label="fleet-planners",
+            env=env,
+            focus=False,
+        )
+        created_ws = True
+
+    try:
+        herdr.agent_start(
+            name=agent_name,
+            kind=profile.kind,
+            pane_id=pane_id,
+            agent_args=_build_effective_agent_args(cfg, profile, agent_name, Path.home()),
+        )
+        herdr.pane_report_metadata(
+            pane_id,
+            title=f"{short_rid} TestReview",
+            display_agent=profile.label,
+            tokens={
+                "task": task["id"],
+                "subtask": short_rid,
+                "model": profile.label,
+                "profile": eff_profile_name,
+            },
+        )
+        ctx_bundle = build_planner_context_bundle(
+            cfg.contexts_dir,
+            task_repo=task["repo"],
+            title=task["title"],
+            description=task["description"],
+            explicit_modules=sub.get("modules") or [],
+        )
+        brief_text = build_test_review_prompt(
+            task,
+            sub,
+            context_block=ctx_bundle["markdown"],
+            all_subtasks=db.list_subtasks(task["id"]),
+        )
+        brief_path = _write_brief(cfg, f"{review_sub_id}.md", brief_text)
+        _deliver_brief(herdr, agent_name, brief_path, f"请立即读取并验收子任务 {subtask_id} 的测试用例")
+    except Exception:
+        if created_ws:
+            herdr.workspace_close(ws_id)
+        elif tab_id:
+            herdr.tab_close(tab_id)
+        raise
+
+    db.upsert_subtask(
+        review_sub_id,
+        task["id"],
+        f"验收测试用例: {subtask_id}",
+        sub["repo"],
+        base_branch=sub["base_branch"],
+        profile=eff_profile_name,
+        prompt=f"target={subtask_id}",
+        subtask_kind="test_review",
+    )
+    db.update_subtask(
+        review_sub_id,
+        assigned_profile=eff_profile_name,
+        agent_name=agent_name,
+        agent_kind=profile.kind,
+        pane_id=pane_id,
+        tab_id=tab_id,
+        workspace_id=ws_id,
+        herdr_status="working",
+        status="running",
+        started_at=utc_now(),
+    )
+    db.update_subtask(subtask_id, test_review_status="pending")
+    db.record_dispatch(eff_profile_name, profile.auth_pool)
+    db.add_event(
+        "test_review_started",
+        f"Started full-context test-case reviewer {agent_name} ({profile.label}) for {subtask_id}",
+        task_id=task["id"],
+        subtask_id=subtask_id,
+    )
+    return {
+        "started": True,
+        "review_subtask_id": review_sub_id,
+        "agent_name": agent_name,
+        "pane_id": pane_id,
+        "profile": eff_profile_name,
+    }
+
+
+def submit_test_plan(
+    cfg: FleetConfig,
+    db: FleetDB,
+    herdr: HerdrClient,
+    *,
+    subtask_id: str,
+    test_cases: list[Any],
+    source: str = "worker",
+    trigger_review: bool | None = None,
+) -> dict[str, Any]:
+    """Record a subtask's designed/refined test cases and optionally launch non-blocking full-context review."""
+    sub = db.get_subtask(subtask_id)
+    if not sub:
+        raise ValueError(f"Subtask not found: {subtask_id}")
+
+    incoming = normalize_test_cases(test_cases, default_source=source)
+    if not incoming:
+        raise ValueError("test_cases must contain at least one test case")
+
+    merged = merge_test_cases(sub.get("test_cases") or [], incoming, preserve_user_cases=True)
+    db.update_subtask(subtask_id, test_cases=merged)
+    db.add_event(
+        "test_plan_submitted",
+        f"Submitted {len(incoming)} test case(s) for {subtask_id} (total={len(merged)}, source={source})",
+        task_id=sub["task_id"],
+        subtask_id=subtask_id,
+    )
+
+    want_review = cfg.auto_review_test_plan if trigger_review is None else bool(trigger_review)
+    review_spawn: dict[str, Any] = {"started": False, "reason": "disabled"}
+    if want_review and int(sub.get("test_review_round") or 0) < 2:
+        try:
+            review_spawn = spawn_test_reviewer(cfg, db, herdr, subtask_id)
+        except Exception as exc:
+            review_spawn = {"started": False, "reason": str(exc)}
+    elif want_review:
+        review_spawn = {"started": False, "reason": "max auto-review rounds reached"}
+
+    return {
+        "subtask": db.get_subtask(subtask_id),
+        "test_cases_count": len(merged),
+        "review": review_spawn,
+    }
+
+
+def record_test_review(
+    cfg: FleetConfig,
+    db: FleetDB,
+    herdr: HerdrClient,
+    *,
+    subtask_id: str,
+    status: str,
+    comment: str = "",
+    add_tests: list[Any] | None = None,
+    close_reviewer: bool = True,
+) -> dict[str, Any]:
+    """Persist full-context test-case review verdict, auto-notify worker on needs_revision, and reclaim reviewer tab."""
+    st = str(status or "").strip().lower()
+    if st not in ("approved", "needs_revision"):
+        raise ValueError(f"Invalid test review status '{status}'. Expected 'approved' or 'needs_revision'")
+
+    sub = db.get_subtask(subtask_id)
+    if not sub:
+        raise ValueError(f"Subtask not found: {subtask_id}")
+
+    added_norm = normalize_test_cases(add_tests or [], default_source="reviewer")
+    merged_tcs = merge_test_cases(sub.get("test_cases") or [], added_norm, preserve_user_cases=True) if added_norm else (sub.get("test_cases") or [])
+    new_round = int(sub.get("test_review_round") or 0) + 1
+    corrections = list(sub.get("corrections") or [])
+
+    delivered = False
+    delivery_note = ""
+    if st == "needs_revision":
+        corrections.append(
+            {
+                "ts": utc_now(),
+                "author": "reviewer",
+                "message": comment.strip() or "测试用例需修订以对齐架构纲领或范围边界",
+                "added_tests": [t["id"] for t in added_norm],
+            }
+        )
+        msg_text = build_correction_message(
+            subtask_id,
+            author="reviewer",
+            comment=comment,
+            added_tests=added_norm,
+        )
+        live_target = sub.get("agent_name") or sub.get("pane_id") or ""
+        if live_target and sub.get("status") in ("running", "verifying", "blocked"):
+            try:
+                send_message_to_agent(herdr, target=live_target, message=msg_text)
+                delivered = True
+                delivery_note = f"Delivered revision feedback to {live_target}"
+            except Exception as exc:
+                delivery_note = f"Recorded feedback (agent not reachable: {exc})"
+
+    db.update_subtask(
+        subtask_id,
+        test_cases=merged_tcs,
+        test_review_status=st,
+        test_review_summary=comment.strip(),
+        test_review_round=new_round,
+        corrections=corrections,
+    )
+    db.add_event(
+        f"test_review_{st}",
+        f"Test review [{st}] for {subtask_id}: {comment.strip() or '(no comment)'}",
+        task_id=sub["task_id"],
+        subtask_id=subtask_id,
+    )
+
+    closed_reviewers: list[str] = []
+    if close_reviewer:
+        prefix = f"{subtask_id}-tr"
+        for s in db.list_subtasks(sub["task_id"]):
+            if s.get("subtask_kind") == "test_review" and s["id"].startswith(prefix) and s["status"] not in ("done", "failed"):
+                tab_id = s.get("tab_id")
+                if tab_id:
+                    _schedule_post_done_cleanup(herdr, tab_id=tab_id)
+                db.update_subtask(
+                    s["id"],
+                    status="done",
+                    summary=f"{st}: {comment.strip()}"[:200],
+                    finished_at=utc_now(),
+                    pane_id=None,
+                    tab_id=None,
+                    herdr_status="cleaned",
+                )
+                closed_reviewers.append(s["id"])
+
+    return {
+        "subtask": db.get_subtask(subtask_id),
+        "status": st,
+        "delivered": delivered,
+        "delivery_note": delivery_note,
+        "closed_reviewers": closed_reviewers,
+    }
+
+
+def correct_subtask(
+    cfg: FleetConfig,
+    db: FleetDB,
+    herdr: HerdrClient,
+    *,
+    subtask_id: str,
+    message: str = "",
+    add_tests: list[Any] | None = None,
+    test_cases: list[Any] | None = None,
+    scope_summary: str = "",
+    write_scope: list[str] | None = None,
+    modules: list[str] | None = None,
+    deliver: bool = True,
+) -> dict[str, Any]:
+    """Persist user mid-flight corrections / test constraints and push them live to the running subtask agent."""
+    sub = db.get_subtask(subtask_id)
+    if not sub:
+        raise ValueError(f"Subtask not found: {subtask_id}")
+
+    added_norm = normalize_test_cases(add_tests or [], default_source="user")
+    if test_cases is not None:
+        final_tcs = normalize_test_cases(test_cases, default_source="user")
+        if added_norm:
+            final_tcs = merge_test_cases(final_tcs, added_norm, preserve_user_cases=False)
+    elif added_norm:
+        final_tcs = merge_test_cases(sub.get("test_cases") or [], added_norm, preserve_user_cases=False)
+    else:
+        final_tcs = list(sub.get("test_cases") or [])
+
+    corrections = list(sub.get("corrections") or [])
+    if message.strip() or added_norm or scope_summary.strip() or write_scope is not None:
+        corrections.append(
+            {
+                "ts": utc_now(),
+                "author": "user",
+                "message": message.strip() or "更新测试用例 / 范围约束",
+                "added_tests": [t["id"] for t in added_norm],
+            }
+        )
+
+    upd: dict[str, Any] = {
+        "test_cases": final_tcs,
+        "corrections": corrections,
+    }
+    if scope_summary.strip():
+        upd["scope_summary"] = scope_summary.strip()
+    if write_scope is not None:
+        upd["write_scope"] = [str(x).strip() for x in write_scope if str(x).strip()]
+    if modules is not None:
+        upd["modules"] = [str(m).strip() for m in modules if str(m).strip()]
+
+    db.update_subtask(subtask_id, **upd)
+    db.add_event(
+        "subtask_corrected",
+        f"User updated constraints for {subtask_id}: {message.strip() or f'+{len(added_norm)} test case(s)'}",
+        task_id=sub["task_id"],
+        subtask_id=subtask_id,
+    )
+
+    delivered = False
+    delivery_note = ""
+    if deliver:
+        prompt_msg = build_correction_message(
+            subtask_id,
+            author="user",
+            comment=message,
+            added_tests=added_norm,
+            scope_summary=scope_summary,
+            write_scope=write_scope,
+        )
+        live_target = sub.get("agent_name") or sub.get("pane_id") or ""
+        if live_target and sub.get("status") in ("running", "verifying", "blocked"):
+            try:
+                resolved, _ = resolve_live_target(db, herdr, live_target)
+                send_message_to_agent(herdr, target=resolved, message=prompt_msg)
+                delivered = True
+                delivery_note = f"已实时推送至在线子 Agent `{resolved}`"
+            except Exception as exc:
+                delivery_note = f"约束已保存（子 Agent 当前未在线，后续启动/续跑会自动注入）：{exc}"
+        else:
+            delivery_note = "约束已保存（子任务尚未启动或已结束，将在启动/续跑时生效）"
+
+    return {
+        "subtask": db.get_subtask(subtask_id),
+        "delivered": delivered,
+        "delivery_note": delivery_note,
+    }
+
+
 def report_subtask(
     cfg: FleetConfig,
     db: FleetDB,
@@ -3252,6 +3914,7 @@ def report_subtask(
     summary: str,
     artifacts: list[str] | None = None,
     checks: str = "",
+    test_results: list[Any] | None = None,
     auto_dispatch: bool | None = None,
 ) -> dict[str, Any]:
     if status not in ("done", "failed", "blocked", "verifying"):
@@ -3266,6 +3929,11 @@ def report_subtask(
     effective_status = status
     final_artifacts = list(artifacts or [])
     preserve_worktree = False
+    scope_violations: list[str] = list(sub.get("scope_violations") or [])
+    merged_test_cases = list(sub.get("test_cases") or [])
+    if test_results:
+        norm_results = normalize_test_cases(test_results, default_source="worker")
+        merged_test_cases = merge_test_cases(merged_test_cases, norm_results, preserve_user_cases=True)
 
     # Safeguard 1: Auto-commit any uncommitted non-ignored source/test work before merging & reclaiming
     wt_path = Path(sub["worktree_path"]) if sub.get("worktree_path") else None
@@ -3276,6 +3944,32 @@ def report_subtask(
             db.add_event(
                 "auto_committed",
                 f"Auto-committed {n_files} uncommitted file(s) ({auto_sha}) before merge for {subtask_id}",
+                task_id=sub["task_id"],
+                subtask_id=subtask_id,
+            )
+
+    # Scope violation marker only applies while blocked; smoothly completed subtasks must clear anomaly markers
+    if status == "done":
+        scope_violations = []
+    elif (
+        status == "blocked"
+        and not is_merge_push
+        and sub.get("write_scope")
+        and wt_path
+        and wt_path.exists()
+    ):
+        diff_base = sub.get("integration_branch") or sub.get("base_branch") or "main"
+        changed_files = _detect_subtask_changed_files(
+            wt_path,
+            diff_base,
+            "HEAD",
+            include_working_tree=True,
+        )
+        scope_violations = check_scope_violations(sub["write_scope"], changed_files)
+        if scope_violations:
+            db.add_event(
+                "scope_violation",
+                f"范围越界（{subtask_id}）：改了范围外文件 {', '.join(scope_violations[:6])}",
                 task_id=sub["task_id"],
                 subtask_id=subtask_id,
             )
@@ -3332,6 +4026,8 @@ def report_subtask(
         "artifacts": final_artifacts,
         "check_result": checks,
         "merged_commit": merged_commit or None,
+        "test_cases": merged_test_cases,
+        "scope_violations": scope_violations,
     }
     if effective_status in ("done", "failed"):
         fields["finished_at"] = utc_now()
