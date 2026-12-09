@@ -1,0 +1,28 @@
+# Python caches and build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Local state, logs, and databases
+*.db
+*.sqlite*
+*.log
+logs/
+local/
+tmp/
+*.bak
+*.orig
+
+# Local secrets and private configuration
+.env
+.env.*
+config/config.local.toml
+secrets/

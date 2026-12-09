@@ -1,0 +1,242 @@
+# herdr-fleet configuration template
+#
+# Usage:
+#   1. Copy this file to ~/.config/herdr-fleet/config.toml (scripts/install.sh does this automatically
+#      if the target does not already exist).
+#   2. Replace the example repositories under [repos.*] with your real local Git repositories.
+#   3. Adjust [auth_pools.*] and [profiles.*] to match the agent CLIs, model IDs, and credentials
+#      installed on your machine (changes take effect immediately on the next dispatch).
+#
+# All paths use "~/" so both humans and AI assistants can adapt this file cleanly to any host.
+
+[fleet]
+# Logical concurrency cap; paired with [guard] below so scheduling scales up automatically
+# while host resources are healthy and pauses cleanly when memory, disk, or load hits a limit.
+max_active_agents = 100
+max_planners = 6
+worktree_root = "~/.herdr/worktrees/fleet"
+coordinator_agent_name = "fleet-coord"
+coordinator_profile = "architect"
+planner_profile = "architect"
+simple_planner_profile = "think-pro"
+poll_interval_sec = 5
+auto_merge_integration = true
+auto_dispatch_on_report = true
+auto_close_done_agent = true
+auto_cleanup_done_worktree = true
+
+[guard]
+# Host admission guard (prevents swap thrashing or OOM pressure during high-concurrency runs).
+enabled = true
+min_free_mem_pct = 15
+min_free_disk_gb = 20.0
+max_load_per_core = 3.5
+
+# =============================================================================
+# Repositories
+# Add one [repos.<name>] table per Git repository managed by the fleet.
+# =============================================================================
+
+[repos.core-app]
+path = "~/workspace/core-app"
+default_base = "main"
+agents_md = "~/workspace/core-app/AGENTS.md"
+# Optional pre-merge or staged verification hook command:
+# repo_check_cmd = "python3 tools/repo_check.py --staged"
+build_hint = "Heavy builds and test suites must run serially via `herdr-fleet build-lock core-app -- <cmd>`"
+
+[repos.backend-svc]
+path = "~/workspace/backend-svc"
+default_base = "main"
+agents_md = "~/workspace/backend-svc/AGENTS.md"
+build_hint = "Shared CARGO_TARGET_DIR; run all cargo build/test commands via `herdr-fleet build-lock backend-svc -- <cmd>`"
+
+[repos.backend-svc.env]
+# Share one Cargo target directory across isolated git worktrees to avoid redundant full rebuilds.
+CARGO_TARGET_DIR = "~/workspace/backend-svc/target"
+
+[repos.client-app]
+path = "~/workspace/client-app"
+default_base = "main"
+agents_md = "~/workspace/client-app/AGENTS.md"
+build_hint = "Client/frontend project; run packaging or full builds via `herdr-fleet build-lock client-app -- <cmd>`"
+
+# =============================================================================
+# Auth Pools
+# Control shared concurrency limits, 429/quota cooldown duration, and priority per credential pool.
+# Set max_concurrent = 0 to temporarily drain a pool and let profiles fall back automatically.
+# =============================================================================
+
+[auth_pools.primary-cli]
+label = "Primary CLI"
+max_concurrent = 40
+cooldown_sec = 600
+priority = 10
+
+[auth_pools.codex-account]
+label = "Codex Account"
+max_concurrent = 6
+cooldown_sec = 900
+priority = 10
+
+[auth_pools.openai-api]
+label = "OpenAI API"
+max_concurrent = 20
+cooldown_sec = 300
+priority = 20
+
+[auth_pools.fast-api]
+label = "Fast Exec API"
+max_concurrent = 80
+cooldown_sec = 300
+priority = 10
+
+# =============================================================================
+# Model Profiles (3-tier heterogeneous routing)
+# - tier = "hard-think": cross-repo architecture, protocol design, tough root-cause debugging, final QA
+# - tier = "think":      single-repo design, audits, test planning, documentation, medium reasoning
+# - tier = "exec":       high-concurrency implementation from clear specs, unit tests, batch edits
+#
+# Routing helpers:
+# - balance_with / balance_strategy / weight: spread load across peer credential pools
+# - fallback_profiles: automatic failover when a pool is full or in 429 cooldown
+# - spillover_from:    idle higher-tier profiles may optionally absorb queued lower-tier work
+# =============================================================================
+
+[profiles.architect]
+label = "arch-pro"
+kind = "agy"
+tier = "hard-think"
+auth_pool = "primary-cli"
+# Replace the model ID below with the top reasoning model supported by your local CLI.
+args = ["--model", "gemini-2.5-pro", "--dangerously-skip-permissions"]
+max_concurrent = 40
+fallback_profiles = ["think-pro", "think-pro-api"]
+spillover_from = ["fast-exec", "architect-fast"]
+description = "Hard-thinking profile for cross-repo architecture, protocol design, complex debugging, and final integration QA"
+
+[profiles.architect-fast]
+label = "arch-fast"
+kind = "agy"
+tier = "think"
+auth_pool = "primary-cli"
+args = ["--model", "gemini-2.5-flash", "--dangerously-skip-permissions"]
+max_concurrent = 40
+fallback_profiles = ["think-lite", "think-lite-api"]
+spillover_from = ["fast-exec"]
+description = "Fast reasoning profile on the primary CLI"
+
+[profiles.think-pro]
+label = "codex-pro"
+kind = "codex"
+tier = "think"
+auth_pool = "codex-account"
+args = ["-m", "o3", "-c", "model_reasoning_effort=high", "--dangerously-bypass-approvals-and-sandbox"]
+max_concurrent = 4
+weight = 1
+balance_with = ["think-pro-api"]
+balance_strategy = "least_loaded"
+fallback_profiles = ["think-pro-api", "architect"]
+spillover_from = ["think-lite"]
+description = "High-reasoning Codex profile (account pool, auto-balanced with API pool) for module design, audits, and planning"
+
+[profiles.think-pro.env]
+CODEX_HOME = "~/.codex"
+
+[profiles.think-pro-api]
+label = "codex-pro-api"
+kind = "codex"
+tier = "think"
+auth_pool = "openai-api"
+args = ["-m", "o3", "-c", "model_reasoning_effort=high", "--dangerously-bypass-approvals-and-sandbox"]
+max_concurrent = 12
+weight = 2
+balance_with = ["think-pro"]
+balance_strategy = "least_loaded"
+fallback_profiles = ["think-pro", "architect"]
+spillover_from = ["think-lite-api"]
+description = "High-reasoning Codex profile (OpenAI API pool) for load balancing and rate-limit failover"
+
+[profiles.think-pro-api.env]
+CODEX_HOME = "~/.codex-api"
+
+[profiles.think-lite]
+label = "codex-lite"
+kind = "codex"
+tier = "think"
+auth_pool = "codex-account"
+args = ["-m", "gpt-5-mini", "-c", "model_reasoning_effort=high", "--dangerously-bypass-approvals-and-sandbox"]
+max_concurrent = 4
+weight = 1
+balance_with = ["think-lite-api"]
+balance_strategy = "least_loaded"
+fallback_profiles = ["think-lite-api", "think-pro", "architect-fast"]
+spillover_from = []
+description = "Light/medium-reasoning Codex profile (account pool, auto-balanced with API pool) for test plans, docs, and routine analysis"
+
+[profiles.think-lite.env]
+CODEX_HOME = "~/.codex"
+
+[profiles.think-lite-api]
+label = "codex-lite-api"
+kind = "codex"
+tier = "think"
+auth_pool = "openai-api"
+args = ["-m", "gpt-5-mini", "-c", "model_reasoning_effort=high", "--dangerously-bypass-approvals-and-sandbox"]
+max_concurrent = 12
+weight = 2
+balance_with = ["think-lite"]
+balance_strategy = "least_loaded"
+fallback_profiles = ["think-lite", "think-pro-api", "architect-fast"]
+spillover_from = []
+description = "Light/medium-reasoning Codex profile (OpenAI API pool) for load balancing and rate-limit failover"
+
+[profiles.think-lite-api.env]
+CODEX_HOME = "~/.codex-api"
+
+[profiles.fast-exec]
+label = "fast-exec"
+kind = "codex"
+tier = "exec"
+auth_pool = "fast-api"
+# High-concurrency execution profile (configure an OpenAI-compatible fast endpoint in CODEX_HOME).
+args = ["-m", "deepseek-chat", "--dangerously-bypass-approvals-and-sandbox"]
+max_concurrent = 80
+spillover_from = []
+description = "High-concurrency execution profile for well-specified coding, unit tests, and batch refactors"
+
+[profiles.fast-exec.env]
+CODEX_HOME = "~/.codex-fast"
+
+# =============================================================================
+# Optional: Claude Code CLI example
+# Uncomment and point [fleet].coordinator_profile / planner_profile here if you prefer `claude`.
+# =============================================================================
+#
+# [auth_pools.claude-cli]
+# label = "Claude Code"
+# max_concurrent = 20
+# cooldown_sec = 600
+# priority = 10
+#
+# [profiles.claude-architect]
+# label = "claude-opus"
+# kind = "claude"
+# tier = "hard-think"
+# auth_pool = "claude-cli"
+# args = ["--model", "claude-opus-4-6", "--dangerously-skip-permissions"]
+# max_concurrent = 10
+# fallback_profiles = ["claude-sonnet", "think-pro"]
+# spillover_from = ["fast-exec"]
+# description = "Claude Code top-tier reasoning profile for architecture and complex debugging"
+#
+# [profiles.claude-sonnet]
+# label = "claude-sonnet"
+# kind = "claude"
+# tier = "think"
+# auth_pool = "claude-cli"
+# args = ["--model", "claude-sonnet-4-6", "--dangerously-skip-permissions"]
+# max_concurrent = 20
+# fallback_profiles = ["think-lite", "fast-exec"]
+# spillover_from = ["fast-exec"]
+# description = "Claude Code balanced profile for module design, reviews, and implementation"

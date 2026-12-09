@@ -1,0 +1,3875 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Herdr Fleet 控制台</title>
+  <style>
+    :root {
+      --canvas: #f5f7f6;
+      --surface: #ffffff;
+      --surface-soft: #f9faf9;
+      --surface-hover: #f2f5f3;
+      --line: rgba(20, 29, 38, 0.075);
+      --line-strong: rgba(20, 29, 38, 0.13);
+
+      --ink: #161d26;
+      --ink-2: #526071;
+      --ink-3: #8c99a8;
+
+      --brand: #18232e;
+      --brand-hover: #243444;
+
+      --emerald: #137a47;
+      --emerald-soft: #e7f6ee;
+      --amber: #b26208;
+      --amber-soft: #fef4e3;
+      --coral: #cf352e;
+      --coral-soft: #fdeceb;
+      --sky: #1e5ec9;
+      --sky-soft: #eaf2ff;
+      --iris: #5646c6;
+      --iris-soft: #f0eeff;
+      --teal: #0e7470;
+      --teal-soft: #e5f6f5;
+      --pro: #0a6c82;
+      --pro-soft: #e3f4f8;
+      --exec: #c2540a;
+      --exec-soft: #fff0e5;
+
+      --radius-xl: 20px;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 9px;
+
+      --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.03), 0 10px 28px -14px rgba(16, 24, 40, 0.08);
+      --shadow-float: 0 18px 50px -16px rgba(16, 24, 40, 0.18), 0 2px 6px rgba(16, 24, 40, 0.05);
+
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--sans);
+      color: var(--ink);
+      background-color: var(--canvas);
+      background-image:
+        radial-gradient(62% 38% at 14% 0%, rgba(209, 240, 226, 0.55) 0%, rgba(245, 247, 246, 0) 70%),
+        radial-gradient(50% 35% at 88% 0%, rgba(217, 232, 255, 0.52) 0%, rgba(245, 247, 246, 0) 72%);
+      background-attachment: fixed;
+      font-size: 13.5px;
+      line-height: 1.55;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top Navigation */
+    .topbar-wrap {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      padding: 14px 28px 0;
+    }
+    .topbar {
+      max-width: 1380px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 14px 10px 18px;
+      background: rgba(255, 255, 255, 0.82);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      box-shadow: 0 4px 20px -10px rgba(16, 24, 40, 0.08);
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #1b3b36 0%, #2b6e61 100%);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      box-shadow: 0 4px 10px -4px rgba(27, 59, 54, 0.45);
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      font-variant-numeric: tabular-nums;
+    }
+    .live-badge.offline {
+      background: var(--coral-soft);
+      color: var(--coral);
+    }
+    .pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      animation: breathe 2.2s ease-in-out infinite;
+    }
+    .live-badge.offline .pulse-dot { animation: none; }
+    @keyframes breathe {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    /* Segmented Nav */
+    .seg-nav {
+      display: inline-flex;
+      align-items: center;
+      background: #eff2f0;
+      padding: 3px;
+      border-radius: 11px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .seg-btn:hover { color: var(--ink); }
+    .seg-btn.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
+    }
+
+    /* Action Buttons */
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .btn {
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .btn:hover {
+      background: var(--surface-hover);
+      border-color: rgba(20, 29, 38, 0.22);
+      transform: translateY(-0.5px);
+    }
+    .btn.primary {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #fff;
+      box-shadow: 0 4px 12px -4px rgba(24, 35, 46, 0.4);
+    }
+    .btn.primary:hover {
+      background: var(--brand-hover);
+      border-color: var(--brand-hover);
+    }
+    .btn.ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--ink-2);
+      padding: 6px 10px;
+    }
+    .btn.ghost:hover {
+      background: #edf1ef;
+      color: var(--ink);
+      transform: none;
+    }
+    .btn.xs {
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 8px;
+    }
+    .btn.danger {
+      background: var(--coral);
+      border-color: var(--coral);
+      color: #fff;
+    }
+    .btn.danger:hover {
+      background: #b62821;
+      border-color: #b62821;
+    }
+    .btn.ghost-danger {
+      border-color: transparent;
+      background: transparent;
+      color: var(--ink-3);
+      padding: 4px 8px;
+    }
+    .btn.ghost-danger:hover {
+      background: var(--coral-soft);
+      color: var(--coral);
+      transform: none;
+    }
+    .btn.emerald {
+      background: var(--emerald-soft);
+      border-color: rgba(19, 122, 71, 0.28);
+      color: var(--emerald);
+    }
+    .btn.emerald:hover {
+      background: #d7f0e2;
+      border-color: rgba(19, 122, 71, 0.42);
+    }
+    .btn.sky {
+      background: var(--sky-soft);
+      border-color: rgba(29, 108, 196, 0.3);
+      color: var(--sky);
+    }
+    .btn.sky:hover {
+      background: #dceafd;
+      border-color: rgba(29, 108, 196, 0.48);
+    }
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    /* Merge & Push Repo Cards */
+    .mp-repo-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 290px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .mp-repo-item {
+      padding: 12px 14px;
+      border-radius: 13px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line-strong);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .mp-repo-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mp-repo-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .mp-repo-check input {
+      width: auto;
+      margin: 0;
+    }
+    .mp-branch-grid {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr;
+      gap: 8px;
+      align-items: end;
+    }
+    .mp-branch-grid label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-3);
+      margin-bottom: 4px;
+      display: block;
+    }
+    .mp-branch-grid select, .mp-branch-grid input {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .mp-diff-preview {
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--ink-2);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 7px 9px;
+      white-space: pre-wrap;
+      max-height: 92px;
+      overflow-y: auto;
+    }
+    .mp-files-box {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .mp-files-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      background: #f7f9f8;
+      border-bottom: 1px solid var(--line);
+      font-size: 11.5px;
+      color: var(--ink-2);
+      flex-wrap: wrap;
+    }
+    .mp-file-list {
+      max-height: 148px;
+      overflow-y: auto;
+      padding: 4px 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .mp-file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .mp-file-row:hover { background: var(--surface-soft); }
+    .mp-file-row.is-excluded {
+      opacity: 0.62;
+    }
+    .mp-file-row.is-excluded .mp-file-path {
+      text-decoration: line-through;
+    }
+    .mp-file-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .mp-file-left input {
+      width: auto;
+      margin: 0;
+      flex-shrink: 0;
+    }
+    .mp-file-st {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: #eef2f5;
+      color: var(--ink-2);
+      flex-shrink: 0;
+    }
+    .mp-file-path {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mp-file-reason {
+      font-size: 10.5px;
+      color: var(--amber);
+      background: var(--amber-soft);
+      padding: 1px 6px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* Result Reader Modal */
+    .reader-modal {
+      width: 100%;
+      max-width: 1180px;
+      height: 86vh;
+      max-height: 860px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      box-shadow: var(--shadow-float);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      animation: popIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .reader-layout {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 300px 1fr;
+    }
+    @media (max-width: 860px) {
+      .reader-layout { grid-template-columns: 1fr; grid-template-rows: 220px 1fr; }
+    }
+    .reader-side {
+      border-right: 1px solid var(--line);
+      background: var(--surface-soft);
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .reader-section-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-3);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+    .doc-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .doc-item {
+      padding: 9px 11px;
+      border-radius: 11px;
+      border: 1px solid transparent;
+      background: transparent;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      text-align: left;
+    }
+    .doc-item:hover {
+      background: var(--surface);
+      border-color: var(--line);
+    }
+    .doc-item.active {
+      background: var(--surface);
+      border-color: rgba(27, 138, 90, 0.35);
+      box-shadow: 0 2px 8px -4px rgba(16, 24, 40, 0.1);
+    }
+    .doc-item-name {
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .doc-item-sub {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--ink-3);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .integ-box {
+      padding: 11px 12px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      font-size: 11.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .integ-stat {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--ink-2);
+      white-space: pre-wrap;
+      max-height: 110px;
+      overflow-y: auto;
+      background: var(--surface-soft);
+      padding: 7px 8px;
+      border-radius: 8px;
+    }
+
+    .reader-main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--surface);
+    }
+    .reader-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 22px;
+      border-bottom: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.9);
+      flex-wrap: wrap;
+    }
+    .reader-path {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 520px;
+    }
+    .reader-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 26px 34px 48px;
+    }
+
+    /* Editorial Markdown Typography */
+    .md-view {
+      max-width: 820px;
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.75;
+    }
+    .md-view h1 {
+      font-size: 22px;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--line);
+      margin: 0 0 16px;
+    }
+    .md-view h2 {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      margin: 26px 0 10px;
+      color: #10241d;
+    }
+    .md-view h3 {
+      font-size: 14.5px;
+      font-weight: 700;
+      margin: 20px 0 8px;
+    }
+    .md-view h4 {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin: 14px 0 6px;
+      color: var(--ink-2);
+    }
+    .md-view p { margin: 0 0 11px; }
+    .md-view ul, .md-view ol { margin: 0 0 12px; padding-left: 22px; }
+    .md-view li { margin-bottom: 4px; }
+    .md-view blockquote {
+      margin: 12px 0;
+      padding: 9px 14px;
+      border-left: 3px solid #2b6e61;
+      background: #f4faf7;
+      border-radius: 0 10px 10px 0;
+      color: var(--ink-2);
+    }
+    .md-view code {
+      font-family: var(--mono);
+      font-size: 12.2px;
+      padding: 1.5px 5.5px;
+      border-radius: 5px;
+      background: #eff3f1;
+      color: #173b30;
+    }
+    .md-view pre {
+      margin: 12px 0 16px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: #f4f6f5;
+      border: 1px solid var(--line);
+      overflow-x: auto;
+      line-height: 1.55;
+    }
+    .md-view pre code {
+      background: transparent;
+      padding: 0;
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .md-view hr {
+      border: none;
+      border-top: 1px solid var(--line);
+      margin: 20px 0;
+    }
+    .md-table-wrap {
+      overflow-x: auto;
+      margin: 12px 0 16px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+    }
+    .md-view table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .md-view th {
+      text-align: left;
+      padding: 8px 11px;
+      background: #f3f6f4;
+      border-bottom: 1px solid var(--line-strong);
+      font-weight: 650;
+      color: var(--ink);
+    }
+    .md-view td {
+      padding: 8px 11px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+    .md-view tr:last-child td { border-bottom: none; }
+    .raw-view {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--ink);
+    }
+
+    /* Layout Container */
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 20px 28px 56px;
+    }
+
+    /* Offline Banner */
+    .banner {
+      display: none;
+      margin-bottom: 18px;
+      padding: 13px 18px;
+      border-radius: var(--radius-md);
+      background: var(--coral-soft);
+      border: 1px solid rgba(207, 53, 46, 0.22);
+      color: #8f1d18;
+      font-size: 13px;
+    }
+    .banner.show { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .banner code {
+      font-family: var(--mono);
+      background: rgba(255, 255, 255, 0.72);
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+
+    /* Bento Overview Strip */
+    .bento-top {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr 0.95fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 1100px) {
+      .bento-top { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-card);
+    }
+    .bento-card {
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .eyebrow {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink-3);
+      letter-spacing: 0.03em;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Fleet Pulse Hero Card */
+    .pulse-body {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .ring-wrap {
+      position: relative;
+      width: 92px;
+      height: 92px;
+      flex-shrink: 0;
+    }
+    .ring-wrap svg { width: 92px; height: 92px; transform: rotate(-90deg); }
+    .ring-bg { fill: none; stroke: #edf1ef; stroke-width: 8; }
+    .ring-fg {
+      fill: none;
+      stroke: #1b8a5a;
+      stroke-width: 8;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .ring-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .ring-num {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+    }
+    .ring-cap {
+      font-size: 11px;
+      color: var(--ink-3);
+      font-family: var(--mono);
+    }
+
+    .metric-row {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      min-width: 240px;
+    }
+    .metric-tile {
+      padding: 11px 12px;
+      border-radius: 13px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+      transition: border-color 0.2s ease;
+    }
+    .metric-tile.alert {
+      background: var(--coral-soft);
+      border-color: rgba(207, 53, 46, 0.28);
+    }
+    .metric-label {
+      font-size: 11.5px;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .mini-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+    }
+    .metric-num {
+      margin-top: 4px;
+      font-size: 23px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.15;
+    }
+
+    /* Model Mix Card */
+    .model-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .model-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .model-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12.5px;
+    }
+    .model-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+    }
+    .model-counts {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink-2);
+    }
+    .bar-track {
+      height: 7px;
+      border-radius: 999px;
+      background: #eef2f0;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+
+    /* Host Guard Card */
+    .guard-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .guard-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .guard-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .guard-head strong {
+      color: var(--ink);
+      font-family: var(--mono);
+      font-weight: 600;
+    }
+
+    /* Auth Pools Strip */
+    .auth-pools-card {
+      grid-column: 1 / -1;
+      padding: 16px 22px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .pool-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 1100px) {
+      .pool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .pool-grid { grid-template-columns: 1fr; }
+    }
+    .pool-tile {
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: all 0.16s ease;
+    }
+    .pool-tile.in-cooldown {
+      background: #fff6f5;
+      border-color: rgba(207, 53, 46, 0.3);
+    }
+    .pool-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pool-title {
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--ink);
+      line-height: 1.3;
+    }
+    .pool-key {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--ink-3);
+      margin-top: 1px;
+    }
+    .pool-stats {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink-2);
+    }
+    .pool-err {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--coral);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Panels */
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.15fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 1080px) {
+      .workspace-grid { grid-template-columns: 1fr; }
+    }
+
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 18px 22px 14px;
+      border-bottom: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+    .panel-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+    .panel-sub {
+      font-size: 12px;
+      color: var(--ink-3);
+      margin-top: 1px;
+    }
+
+    /* Pills & Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .p-working, .p-running { background: var(--emerald-soft); color: var(--emerald); }
+    .p-idle, .p-queued, .p-pending, .p-planning { background: var(--amber-soft); color: var(--amber); }
+    .p-blocked, .p-failed, .p-stalled, .p-exited, .p-dispatch_error { background: var(--coral-soft); color: var(--coral); }
+    .p-completed { background: var(--sky-soft); color: var(--sky); }
+    .p-done { background: var(--sky-soft); color: var(--sky); }
+    .p-followup_working { background: var(--iris-soft); color: var(--iris); }
+    .p-followup_idle { background: #f2f0fc; color: #5b4ec4; }
+    .p-followup_blocked, .p-merge_push_blocked { background: var(--coral-soft); color: var(--coral); }
+    .p-merging_push { background: var(--sky-soft); color: var(--sky); }
+    .p-unknown { background: #eff2f5; color: var(--ink-2); }
+    .p-architect { background: var(--iris-soft); color: var(--iris); }
+    .p-think-pro { background: var(--pro-soft); color: var(--pro); }
+    .p-think-lite { background: var(--teal-soft); color: var(--teal); }
+    .p-fast-exec { background: var(--exec-soft); color: var(--exec); }
+    .p-repo { background: #f0f3f7; color: #3a4c63; font-family: var(--mono); font-size: 11px; }
+
+    /* Filter Pills */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip-filter {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+      background: #f2f4f3;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .chip-filter:hover { color: var(--ink); background: #e8ecea; }
+    .chip-filter.active {
+      background: var(--ink);
+      color: #fff;
+    }
+    .search-input {
+      background: #f4f6f5;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12px;
+      color: var(--ink);
+      width: 150px;
+      transition: all 0.16s ease;
+    }
+    .search-input:focus {
+      outline: none;
+      background: var(--surface);
+      border-color: var(--line-strong);
+      width: 180px;
+    }
+
+    /* Task Cards */
+    .task-stack {
+      padding: 14px 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .task-card {
+      position: relative;
+      padding: 16px 18px;
+      border-radius: var(--radius-lg);
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+      transition: all 0.16s ease;
+    }
+    .task-card:hover {
+      background: var(--surface);
+      border-color: var(--line-strong);
+      box-shadow: 0 6px 18px -12px rgba(16, 24, 40, 0.14);
+    }
+    .task-card.is-live-derived {
+      border-color: rgba(86, 70, 198, 0.34);
+      background: linear-gradient(180deg, #ffffff 0%, #faf9fe 100%);
+      box-shadow: 0 6px 18px -14px rgba(86, 70, 198, 0.22);
+    }
+    .task-card.is-live-push {
+      border-color: rgba(29, 108, 196, 0.36);
+      background: linear-gradient(180deg, #ffffff 0%, #f6faff 100%);
+      box-shadow: 0 6px 18px -14px rgba(29, 108, 196, 0.22);
+    }
+    .task-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .task-id {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--ink-3);
+      margin-right: 6px;
+    }
+    .task-name {
+      font-size: 14.5px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .task-stats {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .agent-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .prog-bar {
+      margin-top: 10px;
+      height: 6px;
+      border-radius: 999px;
+      background: #e9eeec;
+      overflow: hidden;
+      display: flex;
+      gap: 1px;
+    }
+    .seg-done { background: #1c9a5e; }
+    .seg-run { background: #3b82f6; }
+    .seg-blk { background: #e04842; }
+
+    .sub-drawer {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--line-strong);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sub-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      font-size: 12px;
+    }
+    .sub-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .sub-text {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--ink);
+    }
+
+    /* Agent List Rows */
+    .agent-stack {
+      padding: 10px 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .agent-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 14px;
+      border-radius: 13px;
+      background: transparent;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .agent-row:hover {
+      background: var(--surface-soft);
+      border-color: var(--line);
+    }
+    .agent-row.is-blocked {
+      background: #fff7f6;
+      border-color: rgba(207, 53, 46, 0.22);
+    }
+    .agent-alert-line {
+      margin-top: 4px;
+      font-size: 11.5px;
+      line-height: 1.35;
+      color: var(--coral);
+      font-family: var(--mono);
+      word-break: break-word;
+    }
+    .alert-banner {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 16px;
+      padding: 13px 16px;
+      border-radius: 15px;
+      background: #fff4f3;
+      border: 1px solid rgba(207, 53, 46, 0.28);
+      color: #8f1d18;
+    }
+    .alert-banner.show { display: flex; }
+    .alert-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .alert-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .alert-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(207, 53, 46, 0.16);
+      font-size: 12.5px;
+    }
+    .alert-item-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .alert-reason {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--coral);
+      word-break: break-word;
+    }
+    .task-alert-strip {
+      margin-top: 8px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      background: #fff4f3;
+      border: 1px solid rgba(207, 53, 46, 0.2);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+      color: #8f1d18;
+    }
+    .task-alert-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .agent-left {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+    .agent-avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .agent-title {
+      font-weight: 650;
+      font-size: 13.5px;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .agent-sub {
+      font-size: 11.5px;
+      color: var(--ink-3);
+      font-family: var(--mono);
+      margin-top: 1px;
+    }
+    .agent-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .jump-hint {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink-3);
+      opacity: 0;
+      transition: opacity 0.14s ease;
+    }
+    .agent-row:hover .jump-hint { opacity: 1; color: var(--ink); }
+
+    /* Empty State */
+    .empty {
+      padding: 40px 20px;
+      text-align: center;
+      color: var(--ink-3);
+    }
+    .empty-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 5px;
+    }
+    .empty-desc {
+      font-size: 12.5px;
+      max-width: 340px;
+      margin: 0 auto;
+    }
+
+    /* Digest / Events / Repos */
+    .digest-body {
+      padding: 22px 26px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.75;
+      white-space: pre-wrap;
+      color: var(--ink);
+    }
+    .event-stack {
+      padding: 10px 22px 18px;
+    }
+    .event-row {
+      display: grid;
+      grid-template-columns: 155px 150px 1fr;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 12.5px;
+      align-items: baseline;
+    }
+    .event-row:last-child { border-bottom: none; }
+
+    .repo-grid {
+      padding: 18px 22px 22px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 1020px) {
+      .repo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 680px) {
+      .repo-grid { grid-template-columns: 1fr; }
+    }
+    .repo-card {
+      padding: 15px 16px;
+      border-radius: 14px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .repo-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .repo-name {
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--ink);
+    }
+    .repo-path {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-3);
+      word-break: break-all;
+    }
+    .repo-hint {
+      font-size: 12px;
+      color: var(--ink-2);
+      margin-top: 2px;
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(22, 29, 38, 0.34);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      z-index: 60;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 540px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      box-shadow: var(--shadow-float);
+      overflow: hidden;
+      animation: popIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .modal-body {
+      padding: 18px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 6px;
+    }
+    .field input, .field select, .field textarea {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-soft);
+      font-family: var(--sans);
+      font-size: 13px;
+      color: var(--ink);
+      transition: all 0.14s ease;
+    }
+    .field input:focus, .field select:focus, .field textarea:focus {
+      outline: none;
+      background: var(--surface);
+      border-color: #2b6e61;
+      box-shadow: 0 0 0 3px rgba(43, 110, 97, 0.12);
+    }
+    .field textarea { min-height: 110px; resize: vertical; }
+
+    /* Dropzone & Attachments */
+    .dropzone {
+      position: relative;
+      border: 1.5px dashed rgba(20, 29, 38, 0.18);
+      border-radius: 13px;
+      background: var(--surface-soft);
+      padding: 16px 14px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      background: #eef7f3;
+      border-color: #2b6e61;
+    }
+    .dropzone-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .dropzone-hint {
+      font-size: 11.5px;
+      color: var(--ink-3);
+      margin-top: 2px;
+    }
+    .path-add-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .path-add-row input {
+      flex: 1;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-family: var(--mono);
+    }
+    .file-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .file-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      font-size: 11.5px;
+      color: var(--ink);
+      max-width: 100%;
+    }
+    .file-chip .fname {
+      font-family: var(--mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 240px;
+    }
+    .file-chip .fsize {
+      color: var(--ink-3);
+      font-family: var(--mono);
+      font-size: 10.5px;
+    }
+    .file-chip .fdel {
+      border: none;
+      background: transparent;
+      color: var(--ink-3);
+      cursor: pointer;
+      font-size: 12px;
+      line-height: 1;
+      padding: 0 2px;
+    }
+    .file-chip .fdel:hover { color: var(--coral); }
+    .task-files {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .agent-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      opacity: 0;
+      transition: opacity 0.14s ease;
+    }
+    .agent-row:hover .agent-actions { opacity: 1; }
+    .modal-foot {
+      padding: 14px 22px;
+      background: var(--surface-soft);
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translate(-50%, 14px);
+      z-index: 80;
+      padding: 10px 18px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: #fff;
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: var(--shadow-float);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar-wrap">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="5" r="2.5"></circle>
+            <circle cx="5" cy="18" r="2.5"></circle>
+            <circle cx="19" cy="18" r="2.5"></circle>
+            <path d="M12 7.5v4.5M12 12l-5.5 4M12 12l5.5 4"></path>
+          </svg>
+        </div>
+        <span class="brand-name">Herdr Fleet</span>
+        <span id="liveBadge" class="live-badge offline">
+          <span class="pulse-dot"></span>
+          <span>连接中</span>
+        </span>
+      </div>
+
+      <nav class="seg-nav" aria-label="视图切换">
+        <button class="seg-btn active" data-tab="overview" onclick="switchTab('overview')">实时总览</button>
+        <button class="seg-btn" data-tab="digest" onclick="switchTab('digest')">成果汇报</button>
+        <button class="seg-btn" data-tab="events" onclick="switchTab('events')">调度动态</button>
+        <button class="seg-btn" data-tab="repos" onclick="switchTab('repos')">多仓矩阵</button>
+      </nav>
+
+      <div class="actions">
+        <button class="btn ghost" onclick="startCoordinator()" title="打开或聚焦总控 Agent">总控入口</button>
+        <button class="btn ghost" onclick="cleanupDoneAgents()" title="关闭已完工的子 Agent 终端并清理其 worktree">清理已完成</button>
+        <button class="btn primary" onclick="openSubmitModal()">+ 发布任务</button>
+      </div>
+    </header>
+  </div>
+
+  <main class="container">
+    <div id="offlineBanner" class="banner">
+      <span>本地数据服务未响应（<code>http://127.0.0.1:8765</code>）。在终端运行 <code>herdr-fleet web</code> 即可自动恢复连接。</span>
+      <button class="btn xs" onclick="fetchState(true)">重试连接</button>
+    </div>
+
+    <div id="alertBanner" class="alert-banner"></div>
+
+    <!-- Bento Top Strip -->
+    <section class="bento-top">
+      <!-- Fleet Pulse -->
+      <div class="card bento-card">
+        <div class="eyebrow">
+          <span>集群运行状态</span>
+          <span id="tasksCaption" style="font-family:var(--mono); color:var(--ink-2)">0 个活跃任务</span>
+        </div>
+        <div class="pulse-body">
+          <div class="ring-wrap">
+            <svg viewBox="0 0 92 92">
+              <circle class="ring-bg" cx="46" cy="46" r="38"></circle>
+              <circle id="capRing" class="ring-fg" cx="46" cy="46" r="38" stroke-dasharray="238.76" stroke-dashoffset="238.76"></circle>
+            </svg>
+            <div class="ring-center">
+              <div id="ringTotal" class="ring-num">0</div>
+              <div id="ringCap" class="ring-cap">/ 100</div>
+            </div>
+          </div>
+
+          <div class="metric-row">
+            <div class="metric-tile">
+              <div class="metric-label"><span class="mini-dot" style="background:var(--emerald)"></span>工作中</div>
+              <div id="kpiWorking" class="metric-num" style="color:var(--emerald)">0</div>
+            </div>
+            <div class="metric-tile">
+              <div class="metric-label"><span class="mini-dot" style="background:var(--amber)"></span>空闲</div>
+              <div id="kpiIdle" class="metric-num" style="color:var(--amber)">0</div>
+            </div>
+            <div class="metric-tile" id="blockedTile">
+              <div class="metric-label"><span class="mini-dot" style="background:var(--coral)"></span>异常 / 阻塞</div>
+              <div id="kpiBlocked" class="metric-num" style="color:var(--coral)">0</div>
+            </div>
+            <div class="metric-tile">
+              <div class="metric-label"><span class="mini-dot" style="background:var(--sky)"></span>已完成</div>
+              <div id="kpiDone" class="metric-num" style="color:var(--sky)">0</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Model Distribution -->
+      <div class="card bento-card">
+        <div class="eyebrow">
+          <span>异构模型池</span>
+          <span>按档位自动均衡</span>
+        </div>
+        <div id="modelList" class="model-list">
+          <div style="color:var(--ink-3); font-size:12.5px;">读取中...</div>
+        </div>
+      </div>
+
+      <!-- Host Guard -->
+      <div class="card bento-card">
+        <div class="eyebrow">
+          <span>本机动态水位</span>
+          <span id="guardPill" class="pill p-working">健康</span>
+        </div>
+        <div class="guard-grid">
+          <div class="guard-item">
+            <div class="guard-head"><span>可用内存占比</span><strong id="gMemVal">--</strong></div>
+            <div class="bar-track"><div id="gMemBar" class="bar-fill" style="width:0%; background:#1b8a5a;"></div></div>
+          </div>
+          <div class="guard-item">
+            <div class="guard-head"><span>磁盘剩余空间</span><strong id="gDiskVal">--</strong></div>
+            <div class="bar-track"><div id="gDiskBar" class="bar-fill" style="width:0%; background:#3b82f6;"></div></div>
+          </div>
+          <div class="guard-item">
+            <div class="guard-head"><span>CPU 负载 (1m)</span><strong id="gLoadVal">--</strong></div>
+            <div class="bar-track"><div id="gLoadBar" class="bar-fill" style="width:0%; background:#8b7cf6;"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Auth Pools (Quota Load-Balancing & Rate-Limit Cooldown) -->
+      <div class="card auth-pools-card">
+        <div class="eyebrow">
+          <span>Auth Pools · 用量均衡与限流状态</span>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span style="font-size:11.5px; color:var(--ink-3); font-weight:500;">账号池与 API 池自动均衡 · 429 自动冷却降级</span>
+            <button id="resetAllPoolsBtn" type="button" class="btn xs" style="display:none;" onclick="resetPoolCooldown('')">全部解除冷却</button>
+          </div>
+        </div>
+        <div id="authPoolsGrid" class="pool-grid">
+          <div class="pool-tile"><div class="pool-title">Primary CLI</div><div class="pool-key">primary-cli · 读取中...</div></div>
+          <div class="pool-tile"><div class="pool-title">Codex Account</div><div class="pool-key">codex-account · 读取中...</div></div>
+          <div class="pool-tile"><div class="pool-title">OpenAI API</div><div class="pool-key">openai-api · 读取中...</div></div>
+          <div class="pool-tile"><div class="pool-title">Fast Exec API</div><div class="pool-key">fast-api · 读取中...</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 1: Overview -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="workspace-grid">
+        <!-- Tasks Column -->
+        <div class="card">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">任务编排与分配</div>
+              <div class="panel-sub">实时展示每个任务的并行 Agent 数与子任务 DAG 进度</div>
+            </div>
+            <span id="taskCountPill" class="pill p-repo">0 tasks</span>
+          </div>
+          <div id="taskStack" class="task-stack">
+            <div class="empty">
+              <div class="empty-title">还没有正在进行的任务</div>
+              <div class="empty-desc">点击右上角「+ 发布任务」，总控会自动按 pstack 拆分并拉起并行子 Agent。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Agents Column -->
+        <div class="card">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">任务关联 Agent</div>
+              <div class="panel-sub">仅展示当前纳入调度的任务子 Agent 与总控，点击直接跳转终端</div>
+            </div>
+            <div class="filter-bar">
+              <span class="chip-filter active" data-filter="all" onclick="setAgentFilter('all')">全部</span>
+              <span class="chip-filter" data-filter="blocked" onclick="setAgentFilter('blocked')">阻塞</span>
+              <span class="chip-filter" data-filter="working" onclick="setAgentFilter('working')">工作中</span>
+              <span class="chip-filter" data-filter="idle" onclick="setAgentFilter('idle')">空闲</span>
+              <input id="agentSearch" class="search-input" type="search" placeholder="搜索名称 / 模型..." oninput="renderAgents()" />
+            </div>
+          </div>
+          <div id="agentStack" class="agent-stack">
+            <div class="empty"><div class="empty-title">连接 Herdr 中...</div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Digest -->
+    <section id="tab-digest" class="tab-panel">
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">一页纸成果汇报</div>
+            <div class="panel-sub">所有已完成子任务的压缩摘要、改动产物与验收结果</div>
+          </div>
+          <button class="btn xs" onclick="copyDigest()">复制 Markdown</button>
+        </div>
+        <div id="digestBody" class="digest-body">暂无任务汇报。</div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Events -->
+    <section id="tab-events" class="tab-panel">
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">调度与唤醒动态</div>
+            <div class="panel-sub">记录任务创建、派发、集成分支合并与动态依赖唤醒事件</div>
+          </div>
+          <button class="btn xs" onclick="fetchState(true)">刷新</button>
+        </div>
+        <div id="eventStack" class="event-stack">
+          <div class="empty"><div class="empty-title">暂无调度事件</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Repos -->
+    <section id="tab-repos" class="tab-panel">
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">多仓并行矩阵</div>
+            <div class="panel-sub">已纳管的本地 Git 仓库（支持跨仓并行与共享构建缓存）</div>
+          </div>
+        </div>
+        <div id="repoGrid" class="repo-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Submit Task Modal -->
+  <div id="submitModal" class="modal-backdrop" onclick="if (event.target === this) closeSubmitModal()">
+    <div class="modal">
+      <div class="panel-head" style="border-bottom:1px solid var(--line);">
+        <div>
+          <div class="panel-title">发布新开发任务</div>
+          <div class="panel-sub">提交后自动拉起专属并行 Planner 拆解 DAG，多个任务互不排队阻塞</div>
+        </div>
+        <button class="btn ghost xs" onclick="closeSubmitModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>任务标题</label>
+          <input id="fTitle" type="text" placeholder="例如：联机协议升级与代理同步改造" />
+        </div>
+        <div class="field">
+          <label>作用范围（跨多仓默认选 CROSS）</label>
+          <select id="fRepo">
+            <option value="CROSS">CROSS · 跨多仓库自动并行拆分</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Planner 拆解档位（可选）</label>
+          <select id="fPlannerProfile">
+            <option value="">自动按难度分配（高难档 / 轻量档）</option>
+            <option value="architect">architect (arch-pro) — 高难度架构设计、跨仓协议与核心验收</option>
+            <option value="think-pro">think-pro (codex-pro) — 深度思考（账号池，自动与 API 均衡）</option>
+            <option value="think-lite">think-lite (codex-lite) — 轻量思考与常规分析</option>
+            <option value="think-pro-api">think-pro-api (codex-pro-api) — 深度思考（OpenAI API 池）</option>
+            <option value="think-lite-api">think-lite-api (codex-lite-api) — 轻量思考（OpenAI API 池）</option>
+            <option value="fast-exec">fast-exec (fast-exec) — 高速纯执行</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>需求或技术方案</label>
+          <textarea id="fDesc" placeholder="描述你的需求、改动范围或验收标准；支持直接 Cmd+V 粘贴截图..."></textarea>
+        </div>
+        <div class="field">
+          <label>附件文件（支持任意类型：文档 / 图片 / PDF / 日志 / 代码 / 压缩包）</label>
+          <div id="submitDropzone" class="dropzone" onclick="document.getElementById('submitFileInput').click()">
+            <input id="submitFileInput" type="file" multiple style="display:none" onchange="handleFilePick('submit', this.files); this.value='';" />
+            <div class="dropzone-title">拖拽文件到这里，点击选择，或直接按 Cmd+V 粘贴截图</div>
+            <div class="dropzone-hint">支持同时发多个文件（单文件最大 64 MB），上传后自动转为本地路径交给总控读取</div>
+          </div>
+          <div class="path-add-row">
+            <input id="submitPathInput" type="text" placeholder="也可直接填已有本地路径，例如 ~/docs/spec.md" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualPath('submit');}" />
+            <button type="button" class="btn xs" onclick="addManualPath('submit')">添加路径</button>
+          </div>
+          <div id="submitFileChips" class="file-chips"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeSubmitModal()">取消</button>
+        <button id="submitTaskBtn" class="btn primary" onclick="submitNewTask()">发布并启动并行 Planner</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Task Result & Document Reader Modal -->
+  <div id="resultModal" class="modal-backdrop" onclick="if (event.target === this) closeResultModal()">
+    <div class="reader-modal">
+      <div class="panel-head" style="border-bottom:1px solid var(--line); padding:14px 22px;">
+        <div>
+          <div class="panel-title">
+            任务成果 · <span id="resTaskId" style="font-family:var(--mono); color:var(--emerald)"></span>
+            <span id="resTaskTitle" style="margin-left:6px;"></span>
+          </div>
+          <div id="resTaskMeta" class="panel-sub">加载成果清单中...</div>
+        </div>
+        <button class="btn ghost xs" onclick="closeResultModal()">✕ 关闭</button>
+      </div>
+
+      <div class="reader-layout">
+        <aside class="reader-side">
+          <div>
+            <div class="reader-section-title">产物文档（点击阅读）</div>
+            <div id="resDocList" class="doc-list"></div>
+          </div>
+          <div id="resIntegWrap" style="display:none;">
+            <div class="reader-section-title">Git 集成分支</div>
+            <div id="resIntegList" style="display:flex; flex-direction:column; gap:8px;"></div>
+          </div>
+          <div>
+            <div class="reader-section-title">子任务交付摘要</div>
+            <div id="resSubList" class="doc-list"></div>
+          </div>
+        </aside>
+
+        <section class="reader-main">
+          <div class="reader-bar">
+            <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+              <strong id="resActiveName" style="font-size:13.5px;">选择左侧文档阅读</strong>
+              <span id="resSourcePill" class="pill p-repo" style="display:none;"></span>
+              <span id="resActivePath" class="reader-path"></span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <button id="resFollowupBtn" class="btn primary xs" onclick="handleReaderFollowupAction()">基于此成果对话</button>
+              <button id="resCloseFollowupBtn" class="btn ghost-danger xs" style="display:none;" onclick="closeReaderFollowup()">结束并清理对话</button>
+              <button id="resToggleRawBtn" class="btn xs" onclick="toggleReaderRaw()">看原文</button>
+              <button class="btn xs" onclick="copyReaderContent()">复制内容</button>
+              <button class="btn xs" onclick="copyReaderPath()">复制路径</button>
+              <button id="resRevealBtn" class="btn xs" onclick="revealReaderInFinder()">在 Finder 中打开</button>
+            </div>
+          </div>
+          <div id="resContent" class="reader-content">
+            <div class="empty"><div class="empty-title">加载中...</div></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Derived Follow-up Conversation Modal -->
+  <div id="followupModal" class="modal-backdrop" onclick="if (event.target === this) closeFollowupModal()">
+    <div class="modal">
+      <div class="panel-head" style="border-bottom:1px solid var(--line);">
+        <div>
+          <div id="fwModalTitle" class="panel-title">围绕整个任务继续对话</div>
+          <div id="fwContextSub" class="panel-sub">将作为原任务的衍生子 Agent 纳入集群管理</div>
+        </div>
+        <button class="btn ghost xs" onclick="closeFollowupModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="fwScopeField" class="field" style="display:none;">
+          <label>对话上下文范围</label>
+          <select id="fwScope">
+            <option value="task">整个任务（全量需求、所有子任务进展与各仓集成分支）</option>
+            <option value="deliverable">聚焦当前成果文档（同时继承任务上下文）</option>
+          </select>
+        </div>
+        <div id="fwRepoField" class="field" style="display:none;">
+          <label>主工作目录仓库（多仓任务可指定 worktree 所在仓库，简报仍会附带全部涉及仓库）</label>
+          <select id="fwRepo"></select>
+        </div>
+        <div class="field">
+          <label>选择模型档位</label>
+          <select id="fwProfile">
+            <option value="architect">architect (arch-pro) — 深度追问、方案推演与代码细化</option>
+            <option value="think-pro">think-pro (codex-pro) — 账号池，方案审计与中深度追问</option>
+            <option value="think-lite">think-lite (codex-lite) — 账号池，测试方案与文档梳理</option>
+            <option value="think-pro-api">think-pro-api (codex-pro-api) — OpenAI API 池</option>
+            <option value="think-lite-api">think-lite-api (codex-lite-api) — OpenAI API 池</option>
+            <option value="fast-exec">fast-exec (fast-exec) — 高速问答与批量补充</option>
+          </select>
+        </div>
+        <div class="field">
+          <label id="fwQuestionLabel">首轮问题或展开方向（可留空，先让 Agent 通读任务全貌待命）</label>
+          <textarea id="fwQuestion" style="min-height:92px;" placeholder="例如：结合这个任务的改动，我们再继续排查一下边界场景或补充下一阶段方案...（支持 Cmd+V 粘贴截图）"></textarea>
+        </div>
+        <div class="field">
+          <label>补充附件（可选，支持任意文件 / 截图）</label>
+          <div id="followupDropzone" class="dropzone" onclick="document.getElementById('followupFileInput').click()">
+            <input id="followupFileInput" type="file" multiple style="display:none" onchange="handleFilePick('followup', this.files); this.value='';" />
+            <div class="dropzone-title">拖拽文件到这里，点击选择，或直接 Cmd+V 粘贴</div>
+            <div class="dropzone-hint">新启动的衍生子 Agent 会同时加载目标成果与你本次附加的文件</div>
+          </div>
+          <div id="followupFileChips" class="file-chips"></div>
+        </div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--ink-2); cursor:pointer;">
+          <input id="fwFocus" type="checkbox" checked style="width:auto;" />
+          启动后立即在 Herdr 中聚焦到该对话终端
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeFollowupModal()">取消</button>
+        <button id="startFollowupBtn" class="btn primary" onclick="submitFollowup()">启动衍生子 Agent</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Merge, Commit & Push Modal -->
+  <div id="mergePushModal" class="modal-backdrop" onclick="if (event.target === this) closeMergePushModal()">
+    <div class="modal" style="max-width:600px;">
+      <div class="panel-head" style="border-bottom:1px solid var(--line);">
+        <div>
+          <div class="panel-title">合并提交并推送 · <span id="mpTaskId" style="font-family:var(--mono); color:var(--sky)"></span></div>
+          <div id="mpTaskSub" class="panel-sub">拉起专属子 Agent 在隔离 worktree 中合入目标分支、自动解决冲突并完成提交推送</div>
+        </div>
+        <button class="btn ghost xs" onclick="closeMergePushModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>涉及改动的仓库与目标分支（默认合并推送到主分支 main）</label>
+          <div id="mpRepoList" class="mp-repo-list">
+            <div style="font-size:12.5px; color:var(--ink-3); padding:10px 0;">正在检查仓库改动与可用分支...</div>
+          </div>
+        </div>
+        <div class="field">
+          <label>执行合并与解冲突的模型档位</label>
+          <select id="mpProfile">
+            <option value="architect">architect (arch-pro) — 推荐，精准理解上下文与解决合并冲突</option>
+            <option value="think-pro">think-pro (codex-pro)</option>
+            <option value="think-lite">think-lite (codex-lite)</option>
+            <option value="fast-exec">fast-exec (fast-exec)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>补充指令（可选，例如提交说明风格或推送前额外检查）</label>
+          <textarea id="mpNote" style="min-height:68px;" placeholder="例如：解决冲突后顺便跑一下最小单测，commit message 用中文总结改动..."></textarea>
+        </div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--ink-2); cursor:pointer;">
+          <input id="mpFocus" type="checkbox" checked style="width:auto;" />
+          启动后立即在 Herdr 中聚焦到该合并推送 Agent 终端
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeMergePushModal()">取消</button>
+        <button id="startMergePushBtn" class="btn primary" onclick="submitMergePush()">启动合并推送 Agent</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm Delete Task Modal -->
+  <div id="deleteModal" class="modal-backdrop" onclick="if (event.target === this) closeDeleteModal()">
+    <div class="modal" style="max-width:440px;">
+      <div class="panel-head" style="border-bottom:1px solid var(--line);">
+        <div>
+          <div class="panel-title">删除任务 <span id="deleteTaskId" style="font-family:var(--mono); color:var(--coral)"></span></div>
+          <div class="panel-sub" id="deleteTaskTitle"></div>
+        </div>
+        <button class="btn ghost xs" onclick="closeDeleteModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:13px; color:var(--ink-2); line-height:1.65;">
+          将同步关闭该任务关联的 <strong>Planner / 子 Agent 终端标签页</strong>、移除对应的隔离 <strong>git worktree</strong>，并从任务列表中删除记录。
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeDeleteModal()">取消</button>
+        <button id="confirmDeleteBtn" class="btn danger" onclick="confirmDeleteTask()">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Send File/Message to Live Agent Modal -->
+  <div id="sendModal" class="modal-backdrop" onclick="if (event.target === this) closeSendModal()">
+    <div class="modal">
+      <div class="panel-head" style="border-bottom:1px solid var(--line);">
+        <div>
+          <div class="panel-title">发送文件 / 消息给 <span id="sendTargetName" style="font-family:var(--mono); color:var(--iris)"></span></div>
+          <div class="panel-sub">像在命令行一样直接把任意文件与指令投递进该 Agent 的终端</div>
+        </div>
+        <button class="btn ghost xs" onclick="closeSendModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>附言或指令（可留空仅发文件）</label>
+          <textarea id="sMsg" style="min-height:84px;" placeholder="例如：请参考这份报错日志和截图排查问题...（支持直接 Cmd+V 粘贴截图）"></textarea>
+        </div>
+        <div class="field">
+          <label>附加文件（任意类型，可多选）</label>
+          <div id="sendDropzone" class="dropzone" onclick="document.getElementById('sendFileInput').click()">
+            <input id="sendFileInput" type="file" multiple style="display:none" onchange="handleFilePick('send', this.files); this.value='';" />
+            <div class="dropzone-title">拖拽文件到这里，点击选择，或直接按 Cmd+V 粘贴</div>
+            <div class="dropzone-hint">图片、PDF、Markdown、JSON、日志、源码、二进制等全部支持</div>
+          </div>
+          <div class="path-add-row">
+            <input id="sendPathInput" type="text" placeholder="或直接输入本机绝对路径..." onkeydown="if(event.key==='Enter'){event.preventDefault();addManualPath('send');}" />
+            <button type="button" class="btn xs" onclick="addManualPath('send')">添加路径</button>
+          </div>
+          <div id="sendFileChips" class="file-chips"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeSendModal()">取消</button>
+        <button class="btn primary" onclick="submitSendToAgent()">立即发送</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const API_BASE = (window.location.protocol === "http:" || window.location.protocol === "https:")
+      ? window.location.origin
+      : "http://127.0.0.1:8765";
+
+    const STATUS_CN = {
+      working: "工作中",
+      running: "运行中",
+      idle: "空闲",
+      blocked: "阻塞",
+      stalled: "异常中断",
+      dispatch_error: "派发失败",
+      completed: "已完成",
+      exited: "已退出",
+      done: "已完成",
+      followup_working: "对话执行中",
+      followup_idle: "衍生对话中",
+      followup_blocked: "对话阻塞",
+      merging_push: "合并推送中",
+      merge_push_blocked: "推送阻塞",
+      failed: "失败",
+      pending: "等待中",
+      queued: "排队中",
+      planning: "拆解中",
+      unknown: "未知"
+    };
+
+    let state = null;
+    let agentFilter = "all";
+    let expandedTasks = new Set();
+    let sendTarget = "";
+    let deleteTargetId = "";
+    let isSubmittingTask = false;
+    let isDeletingTask = false;
+    let isStartingFollowup = false;
+    let isStartingMergePush = false;
+    let mergePushBundle = null;
+    let followupContext = null;
+    let submitRequestId = "";
+    let readerBundle = null;
+    let readerCurrentDoc = null;
+    let readerActiveDeliverable = null;
+    let readerRawMode = false;
+    let lastProfilesSig = "";
+    const draftFiles = { submit: [], send: [], followup: [] }; // [{ path, name, size }]
+
+    function genRequestId() {
+      return (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+    }
+
+    function formatBytes(n) {
+      if (!n && n !== 0) return "";
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function fileIcon(name) {
+      const ext = String(name || "").split(".").pop().toLowerCase();
+      if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "🖼";
+      if (["pdf"].includes(ext)) return "📕";
+      if (["md", "txt", "log", "csv"].includes(ext)) return "📄";
+      if (["zip", "tar", "gz", "tgz"].includes(ext)) return "📦";
+      if (["json", "yaml", "yml", "toml"].includes(ext)) return "⚙";
+      return "📎";
+    }
+
+    function renderFileChips(scope) {
+      const box = document.getElementById(`${scope}FileChips`);
+      const items = draftFiles[scope];
+      if (!items.length) {
+        box.innerHTML = "";
+        return;
+      }
+      box.innerHTML = items.map((f, idx) => `
+        <span class="file-chip" title="${esc(f.path)}">
+          <span>${fileIcon(f.name)}</span>
+          <span class="fname">${esc(f.name)}</span>
+          ${f.size !== null ? `<span class="fsize">${esc(formatBytes(f.size))}</span>` : ""}
+          <button type="button" class="fdel" onclick="removeDraftFile('${scope}', ${idx})" title="移除">✕</button>
+        </span>
+      `).join("");
+    }
+
+    function removeDraftFile(scope, idx) {
+      draftFiles[scope].splice(idx, 1);
+      renderFileChips(scope);
+    }
+
+    function addManualPath(scope) {
+      const inp = document.getElementById(`${scope}PathInput`);
+      const p = (inp.value || "").trim();
+      if (!p) return;
+      const name = p.split("/").pop() || p;
+      draftFiles[scope].push({ path: p, name, size: null });
+      inp.value = "";
+      renderFileChips(scope);
+    }
+
+    async function uploadSingleFile(file) {
+      const res = await fetch(`${API_BASE}/api/upload`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Filename": encodeURIComponent(file.name || "pasted-file.bin"),
+          "X-Mime-Type": file.type || "application/octet-stream",
+        },
+        body: file,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function handleFilePick(scope, fileList) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      showToast(`正在上传 ${files.length} 个文件...`);
+      let okCount = 0;
+      for (const file of files) {
+        try {
+          const saved = await uploadSingleFile(file);
+          draftFiles[scope].push({ path: saved.path, name: saved.name, size: saved.size });
+          okCount += 1;
+        } catch (err) {
+          showToast(`上传 ${file.name} 失败：${err.message}`);
+        }
+      }
+      renderFileChips(scope);
+      if (okCount > 0) showToast(`已添加 ${okCount} 个文件`);
+    }
+
+    function bindDropzone(scope) {
+      const dz = document.getElementById(`${scope}Dropzone`);
+      if (!dz) return;
+      ["dragenter", "dragover"].forEach(ev => {
+        dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("dragover"); });
+      });
+      ["dragleave", "drop"].forEach(ev => {
+        dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("dragover"); });
+      });
+      dz.addEventListener("drop", e => {
+        if (e.dataTransfer?.files?.length) {
+          handleFilePick(scope, e.dataTransfer.files);
+        }
+      });
+    }
+
+    function esc(v) {
+      return String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function modelClass(label) {
+      const s = String(label || "").toLowerCase();
+      if (s.includes("architect") || s.includes("gemini") || s.includes("claude")) return "p-architect";
+      if (s.includes("think-pro") || s.includes("codex-pro") || s.includes("o3")) return "p-think-pro";
+      if (s.includes("think-lite") || s.includes("codex-lite") || s.includes("mini")) return "p-think-lite";
+      if (s.includes("fast-exec") || s.includes("deepseek") || s.includes("flash")) return "p-fast-exec";
+      return "p-architect";
+    }
+
+    function modelColor(label) {
+      const cls = modelClass(label);
+      if (cls === "p-think-pro") return "#0d7a94";
+      if (cls === "p-fast-exec") return "#d96516";
+      if (cls === "p-think-lite") return "#0f8c86";
+      return "#6251d6";
+    }
+
+    function modelAvatarMeta(mc) {
+      if (mc === "p-think-pro") return { bg: "var(--pro-soft)", fg: "var(--pro)", abbr: "TP" };
+      if (mc === "p-fast-exec") return { bg: "var(--exec-soft)", fg: "var(--exec)", abbr: "FX" };
+      if (mc === "p-think-lite") return { bg: "var(--teal-soft)", fg: "var(--teal)", abbr: "TL" };
+      return { bg: "var(--iris-soft)", fg: "var(--iris)", abbr: "AR" };
+    }
+
+    function formatCooldownSec(sec) {
+      const n = Math.max(0, Number(sec || 0));
+      if (n <= 0) return "";
+      if (n < 60) return `${Math.ceil(n)}s`;
+      const m = Math.floor(n / 60);
+      const r = Math.floor(n % 60);
+      return r > 0 ? `${m}m${r}s` : `${m}m`;
+    }
+
+    function poolAccentColor(poolName) {
+      const s = String(poolName || "").toLowerCase();
+      if (s.includes("fast")) return "#0f8c86";
+      if (s.includes("codex") || s.includes("account")) return "#0d7a94";
+      if (s.includes("openai") || s.includes("api")) return "#d96516";
+      return "#6251d6";
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+      document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `tab-${name}`));
+    }
+
+    function setAgentFilter(f) {
+      agentFilter = f;
+      document.querySelectorAll(".chip-filter").forEach(el => el.classList.toggle("active", el.dataset.filter === f));
+      renderAgents();
+    }
+
+    function toggleTaskExpand(tid) {
+      if (expandedTasks.has(tid)) expandedTasks.delete(tid);
+      else expandedTasks.add(tid);
+      renderTasks();
+    }
+
+    let isFetchingState = false;
+    let pendingStateRefresh = false;
+    let pollTimer = null;
+
+    function scheduleNextPoll(delayMs = 3000) {
+      if (pollTimer) clearTimeout(pollTimer);
+      pollTimer = setTimeout(() => fetchState(false), delayMs);
+    }
+
+    async function fetchState(manual = false) {
+      if (isFetchingState) {
+        if (manual) pendingStateRefresh = true;
+        return;
+      }
+      isFetchingState = true;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      try {
+        const qs = manual ? "?force=1" : "";
+        const res = await fetch(`${API_BASE}/api/state${qs}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        state = await res.json();
+        document.getElementById("offlineBanner").classList.remove("show");
+        const badge = document.getElementById("liveBadge");
+        if (state.herdr_connected) {
+          badge.className = "live-badge";
+          badge.innerHTML = `<span class="pulse-dot"></span><span>实时同步 · ${new Date().toLocaleTimeString([], { hour12: false })}</span>`;
+        } else {
+          badge.className = "live-badge offline";
+          badge.innerHTML = `<span class="pulse-dot"></span><span>Herdr 未连接</span>`;
+        }
+        renderAll();
+        if (manual) showToast("已同步最新集群状态");
+      } catch (err) {
+        const badge = document.getElementById("liveBadge");
+        badge.className = "live-badge offline";
+        badge.innerHTML = `<span class="pulse-dot"></span><span>服务离线</span>`;
+        document.getElementById("offlineBanner").classList.add("show");
+      } finally {
+        clearTimeout(timeoutId);
+        isFetchingState = false;
+        if (pendingStateRefresh) {
+          pendingStateRefresh = false;
+          scheduleNextPoll(150);
+        } else {
+          scheduleNextPoll(3000);
+        }
+      }
+    }
+
+    function renderAll() {
+      if (!state) return;
+      const s = state.summary;
+
+      document.getElementById("kpiWorking").textContent = s.working;
+      document.getElementById("kpiIdle").textContent = s.idle;
+      document.getElementById("kpiBlocked").textContent = s.blocked;
+      document.getElementById("kpiDone").textContent = s.done;
+      document.getElementById("blockedTile").classList.toggle("alert", s.blocked > 0);
+      document.getElementById("ringTotal").textContent = s.total_agents;
+      document.getElementById("ringCap").textContent = `/ ${s.max_active_agents}`;
+      document.getElementById("tasksCaption").textContent = `${s.active_tasks} 个活跃任务 · 共 ${s.total_tasks} 个`;
+
+      const circ = 238.76;
+      const ratio = Math.min(1, s.total_agents / Math.max(1, s.max_active_agents));
+      document.getElementById("capRing").style.strokeDashoffset = (circ * (1 - ratio)).toFixed(2);
+
+      // Model mix
+      const ml = document.getElementById("modelList");
+      const mEntries = Object.entries(state.by_model || {});
+      if (!mEntries.length) {
+        ml.innerHTML = `<div style="color:var(--ink-3); font-size:12.5px;">暂无在线 Agent</div>`;
+      } else {
+        const maxM = Math.max(1, ...mEntries.map(([, c]) => c.total));
+        ml.innerHTML = mEntries.map(([name, c]) => {
+          const pct = Math.max(8, Math.round((c.total / maxM) * 100));
+          const col = modelColor(name);
+          return `
+            <div class="model-row">
+              <div class="model-head">
+                <span class="model-tag"><span class="mini-dot" style="background:${col}"></span>${esc(name)}</span>
+                <span class="model-counts">忙 ${c.working} · 闲 ${c.idle}${c.blocked ? ` · 阻 ${c.blocked}` : ""}</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width:${pct}%; background:${col};"></div></div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      // Host guard
+      const g = state.host_resources;
+      if (g) {
+        const gp = document.getElementById("guardPill");
+        gp.className = g.admitted ? "pill p-working" : "pill p-blocked";
+        gp.textContent = g.admitted ? "水位健康" : "已触发限流";
+
+        const memPct = g.free_mem_pct ?? 0;
+        document.getElementById("gMemVal").textContent = g.free_mem_pct !== null ? `${memPct}%` : "n/a";
+        const memBar = document.getElementById("gMemBar");
+        memBar.style.width = `${Math.min(100, memPct)}%`;
+        memBar.style.background = memPct < (g.thresholds?.min_free_mem_pct || 15) ? "#cf352e" : "#1b8a5a";
+
+        document.getElementById("gDiskVal").textContent = `${g.free_disk_gb.toFixed(1)} GB`;
+        const diskBar = document.getElementById("gDiskBar");
+        diskBar.style.width = `${Math.min(100, Math.round((g.free_disk_gb / 250) * 100))}%`;
+        diskBar.style.background = g.free_disk_gb < (g.thresholds?.min_free_disk_gb || 20) ? "#cf352e" : "#2563eb";
+
+        const loadRatio = g.load_1m / Math.max(1, g.cpu_count);
+        const maxLoad = g.thresholds?.max_load_per_core || 3.5;
+        document.getElementById("gLoadVal").textContent = `${g.load_1m.toFixed(2)} / ${g.cpu_count}c`;
+        const loadBar = document.getElementById("gLoadBar");
+        loadBar.style.width = `${Math.min(100, Math.round((loadRatio / maxLoad) * 100))}%`;
+        loadBar.style.background = loadRatio > maxLoad ? "#cf352e" : "#6c5ce7";
+      }
+
+      renderAuthPools();
+      renderProfileSelects();
+      renderAlerts();
+      renderTasks();
+      renderAgents();
+      renderDigest();
+      renderEvents();
+      renderRepos();
+    }
+
+    function renderAuthPools() {
+      const grid = document.getElementById("authPoolsGrid");
+      const resetAllBtn = document.getElementById("resetAllPoolsBtn");
+      if (!grid) return;
+      const rawPools = state?.auth_pools;
+      const pools = Array.isArray(rawPools)
+        ? rawPools
+        : Object.entries(rawPools || {}).map(([k, v]) => ({ name: k, ...v }));
+
+      if (!pools.length) {
+        grid.innerHTML = `<div style="color:var(--ink-3); font-size:12.5px;">暂无凭证池配置</div>`;
+        if (resetAllBtn) resetAllBtn.style.display = "none";
+        return;
+      }
+
+      const anyCooldown = pools.some(p => p.in_cooldown || Number(p.cooldown_remaining_sec || 0) > 0);
+      if (resetAllBtn) {
+        resetAllBtn.style.display = anyCooldown ? "inline-flex" : "none";
+      }
+
+      grid.innerHTML = pools.map(p => {
+        const poolId = p.name || p.pool || "";
+        const active = Number(p.active || 0);
+        const cap = Math.max(1, Number(p.max_concurrent || 1));
+        const disp = Number(p.dispatch_count || 0);
+        const errs = Number(p.error_count || 0);
+        const rem = Number(p.cooldown_remaining_sec || 0);
+        const inCd = Boolean(p.in_cooldown) || rem > 0;
+        const pct = Math.min(100, Math.round((active / cap) * 100));
+        const barCol = inCd ? "#cf352e" : poolAccentColor(poolId);
+        const cdTxt = rem > 0 ? `冷却 ${formatCooldownSec(rem)}` : "冷却中";
+
+        return `
+          <div class="pool-tile ${inCd ? "in-cooldown" : ""}">
+            <div class="pool-head">
+              <div style="min-width:0;">
+                <div class="pool-title">${esc(p.label || poolId)}</div>
+                <div class="pool-key">${esc(poolId)}</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                ${inCd
+                  ? `<span class="pill p-blocked">${esc(cdTxt)}</span>
+                     <button type="button" class="btn xs" onclick="resetPoolCooldown('${esc(poolId)}')">解除冷却</button>`
+                  : `<span class="pill ${active > 0 ? "p-working" : "p-unknown"}">${active > 0 ? "活跃" : "就绪"}</span>`
+                }
+              </div>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%; background:${barCol};"></div></div>
+            <div class="pool-stats">
+              <span>并发 <strong>${active}/${Number(p.max_concurrent || 0)}</strong></span>
+              <span>派发 <strong>${disp}</strong>${errs > 0 ? ` · 限流 <strong style="color:var(--coral)">${errs}</strong>` : ""}</span>
+            </div>
+            ${p.last_error ? `<div class="pool-err" title="${esc(p.last_error)}">⚠ ${esc(p.last_error)}</div>` : ""}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderProfileSelects() {
+      const rawProfiles = state?.profiles;
+      if (!Array.isArray(rawProfiles) || !rawProfiles.length) return;
+
+      const requiredOrder = [
+        "architect",
+        "architect-fast",
+        "think-pro",
+        "think-pro-api",
+        "think-lite",
+        "think-lite-api",
+        "fast-exec",
+      ];
+      const byName = new Map(rawProfiles.map(p => [p.name, p]));
+      const ordered = [];
+      for (const name of requiredOrder) {
+        if (byName.has(name)) {
+          ordered.push(byName.get(name));
+          byName.delete(name);
+        }
+      }
+      for (const p of byName.values()) {
+        ordered.push(p);
+      }
+
+      const sig = ordered.map(p => `${p.name}|${p.label}|${p.auth_pool || ""}|${p.description || ""}`).join(";;");
+      if (sig === lastProfilesSig) return;
+      lastProfilesSig = sig;
+
+      const formatOptText = p => {
+        const poolTag = p.auth_pool ? ` [${p.auth_pool}]` : "";
+        const desc = p.description ? ` — ${p.description}` : "";
+        return `${p.name} (${p.label})${poolTag}${desc}`;
+      };
+
+      const fwSel = document.getElementById("fwProfile");
+      if (fwSel) {
+        const prevFw = fwSel.value || "architect";
+        fwSel.innerHTML = ordered.map(p => `<option value="${esc(p.name)}">${esc(formatOptText(p))}</option>`).join("");
+        if (ordered.some(p => p.name === prevFw)) fwSel.value = prevFw;
+      }
+
+      const mpSel = document.getElementById("mpProfile");
+      if (mpSel) {
+        const prevMp = mpSel.value || "architect";
+        mpSel.innerHTML = ordered.map(p => `<option value="${esc(p.name)}">${esc(formatOptText(p))}</option>`).join("");
+        if (ordered.some(p => p.name === prevMp)) mpSel.value = prevMp;
+      }
+
+      const plSel = document.getElementById("fPlannerProfile");
+      if (plSel) {
+        const prevPl = plSel.value || "";
+        plSel.innerHTML = [
+          `<option value="">自动按难度分配（高难档 / 轻量档）</option>`,
+          ...ordered.map(p => `<option value="${esc(p.name)}">${esc(formatOptText(p))}</option>`),
+        ].join("");
+        if (!prevPl || ordered.some(p => p.name === prevPl)) plSel.value = prevPl;
+      }
+    }
+
+    async function resetPoolCooldown(poolName = "") {
+      try {
+        const payload = poolName ? { pool: poolName } : {};
+        await apiPost("/api/pool/reset-cooldown", payload);
+        showToast(poolName ? `已解除凭证池 ${poolName} 冷却状态` : "已解除全部凭证池冷却状态");
+        fetchState();
+      } catch (e) {
+        showToast(`解除冷却失败：${e.message}`);
+      }
+    }
+
+    function renderAlerts() {
+      const box = document.getElementById("alertBanner");
+      const alerts = (state && state.alerts) ? state.alerts : [];
+      if (!alerts.length) {
+        box.classList.remove("show");
+        box.innerHTML = "";
+        return;
+      }
+      box.classList.add("show");
+      box.innerHTML = `
+        <div class="alert-head">
+          <span>⚠ 检测到 ${alerts.length} 个子任务异常 / 阻塞，已暂停后续依赖推进</span>
+          <span style="font-size:11.5px; font-weight:500; opacity:0.85;">点击「一键续跑」或「跳转终端」处理</span>
+        </div>
+        <div class="alert-list">
+          ${alerts.map(al => `
+            <div class="alert-item">
+              <div class="alert-item-main">
+                <span class="pill p-${esc(al.kind)}">${esc(STATUS_CN[al.kind] || al.kind)}</span>
+                <strong style="font-family:var(--mono);">${esc(al.subtask_id)}</strong>
+                <span class="pill ${modelClass(al.model)}">${esc(al.model)}</span>
+                <span class="alert-reason">${esc(al.reason)}</span>
+              </div>
+              <div style="display:flex; gap:6px; flex-shrink:0;">
+                ${al.can_resume ? `<button class="btn xs primary" onclick="resumeSubtask('${esc(al.subtask_id)}')">一键续跑</button>` : ""}
+                ${al.kind === "dispatch_error" ? `<button class="btn xs primary" onclick="triggerDispatch('${esc(al.task_id)}')">重试派发</button>` : ""}
+                ${(al.agent_name || al.pane_id) ? `<button class="btn xs" onclick="focusAgent('${esc(al.agent_name || al.pane_id)}', '${esc(al.pane_id || '')}')">跳转终端</button>` : ""}
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    function renderTasks() {
+      const stack = document.getElementById("taskStack");
+      const tasks = state.tasks || [];
+      document.getElementById("taskCountPill").textContent = `${tasks.length} 个任务`;
+
+      if (!tasks.length) {
+        stack.innerHTML = `
+          <div class="empty">
+            <div class="empty-title">还没有正在进行的任务</div>
+            <div class="empty-desc">点击右上角「+ 发布任务」，总控会自动按 pstack 拆分依赖与并行单元并拉起子 Agent。</div>
+          </div>
+        `;
+        return;
+      }
+
+      stack.innerHTML = tasks.map(t => {
+        const c = t.counts || { total: 0, done: 0, running: 0, blocked: 0 };
+        const tot = Math.max(1, c.total);
+        const isOpen = expandedTasks.has(t.id);
+        const subs = t.subtasks || [];
+
+        const alertSubs = subs.filter(sub => (sub.status === "blocked" || sub.status === "failed") && !(sub.waiting_on || []).length);
+        const taskAlertHtml = alertSubs.length ? `
+          <div class="task-alert-strip">
+            ${alertSubs.map(sub => {
+              const reason = sub.alert_reason || sub.summary || (sub.status === "failed" ? "执行失败" : "子任务阻塞");
+              const canResume = Boolean(sub.agent_name && sub.herdr_status !== "exited");
+              return `
+                <div class="task-alert-row">
+                  <span style="min-width:0; word-break:break-word;">
+                    <strong style="font-family:var(--mono);">${esc(sub.id)}</strong>：${esc(reason)}
+                  </span>
+                  <span style="display:flex; gap:5px; flex-shrink:0;">
+                    ${canResume ? `<button class="btn xs primary" onclick="resumeSubtask('${esc(sub.id)}')">续跑</button>` : ""}
+                    ${(sub.agent_name || sub.pane_id) ? `<button class="btn xs" onclick="focusAgent('${esc(sub.agent_name || sub.pane_id)}', '${esc(sub.pane_id || '')}')">终端</button>` : ""}
+                  </span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : "";
+
+        const subHtml = isOpen && subs.length ? `
+          <div class="sub-drawer">
+            ${subs.map(sub => {
+              const prof = sub.assigned_profile || sub.profile;
+              const wait = (sub.waiting_on || []).length ? `等待 ${sub.waiting_on.join(", ")}` : "";
+              const deps = (sub.depends_on || []).length ? `依赖 ${sub.depends_on.join(", ")}` : "";
+              const subStatus = sub.stalled ? "stalled" : sub.status;
+              const alertTxt = sub.alert_reason || "";
+              const canResume = Boolean((sub.stalled || sub.status === "blocked") && sub.agent_name && sub.herdr_status !== "exited" && !(sub.waiting_on || []).length);
+              return `
+                <div class="sub-item" style="${alertTxt ? 'background:#fff7f6; border-color:rgba(207,53,46,0.2);' : ''}">
+                  <div class="sub-left">
+                    <span class="pill p-${esc(subStatus)}">${esc(STATUS_CN[subStatus] || subStatus)}</span>
+                    ${sub.subtask_kind === "followup" ? `<span class="pill p-followup_working" style="font-size:10px; padding:1px 6px;">衍生</span>` : ""}
+                    ${sub.subtask_kind === "merge_push" ? `<span class="pill p-done" style="font-size:10px; padding:1px 6px;">合并推送</span>` : ""}
+                    <span style="font-family:var(--mono); font-size:11.5px; color:var(--ink-3)">${esc(sub.id)}</span>
+                    <span class="pill p-repo">${esc(sub.repo)}</span>
+                    <span class="pill ${modelClass(prof)}">${esc(prof)}</span>
+                    <span class="sub-text" title="${esc(alertTxt || sub.summary || sub.title)}">${esc(sub.title)}${alertTxt ? ` — ${esc(alertTxt)}` : ""}</span>
+                  </div>
+                  <span style="display:flex; align-items:center; gap:6px; font-family:var(--mono); font-size:11px; color:${(wait || alertTxt) ? 'var(--coral)' : 'var(--ink-3)'}; white-space:nowrap;">
+                    ${canResume ? `<button class="btn xs primary" onclick="resumeSubtask('${esc(sub.id)}')">续跑</button>` : ""}
+                    ${esc(wait || deps || sub.agent_name || "")}
+                  </span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : "";
+
+        const badgeStatus = t.display_status || t.status;
+        const isLiveDerived = badgeStatus === "followup_working";
+        const isLivePush = badgeStatus === "merging_push";
+        const liveDot = (isLiveDerived || isLivePush)
+          ? `<span class="pulse-dot" style="width:6px; height:6px; background:currentColor;"></span>`
+          : "";
+
+        return `
+          <div class="task-card ${isLiveDerived ? "is-live-derived" : (isLivePush ? "is-live-push" : "")}">
+            <div class="task-top">
+              <div>
+                <span class="task-id">${esc(t.id)}</span>
+                <span class="task-name">${esc(t.title)}</span>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <span class="pill p-repo">${esc(t.repo)}</span>
+                <span class="pill p-${esc(badgeStatus)}">${liveDot}${esc(STATUS_CN[badgeStatus] || badgeStatus)}</span>
+              </div>
+            </div>
+
+            <div class="task-stats">
+              <span class="agent-dots">
+                分配 ${t.assigned_agents} 个 Agent
+                <span style="font-weight:500; color:var(--ink-2)">(忙 ${t.working_agents} · 闲 ${t.idle_agents}${t.blocked_agents ? ` · <strong style="color:var(--coral)">阻 ${t.blocked_agents}</strong>` : ""})</span>
+              </span>
+              <span style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-family:var(--mono); font-size:11.5px;">${c.done}/${c.total} 子任务</span>
+                ${t.active_merge_push
+                  ? `<button class="btn sky xs" onclick="focusAgent('${esc(t.active_merge_push.agent_name)}', '${esc(t.active_merge_push.pane_id || '')}')" title="聚焦到正在执行的合并推送 Agent">推送中 ↗</button>`
+                  : ((t.status === "done" && t.has_repo_changes)
+                    ? `<button class="btn sky xs" onclick="openMergePushModal('${esc(t.id)}')" title="拉起 Agent 合并冲突、提交并推送到指定分支">合并提交推送</button>`
+                    : ((t.status === "done" && t.repo_delivery?.state === "pushed")
+                      ? `<span class="pill p-working" style="font-size:11px; padding:2px 8px;" title="已合入推送仓库：${esc((t.repo_delivery.pushed_repos || []).join(', '))}">✓ 已合入 ${esc(t.repo_delivery.target_branch || 'main')}</span>`
+                      : ((t.status === "done" && t.repo_delivery?.state === "no_code_changes")
+                        ? `<span class="pill p-unknown" style="font-size:11px; padding:2px 8px;" title="纯调研/过程文档产出或无业务仓代码改动">无代码改动</span>`
+                        : "")))
+                }
+                ${t.active_followup
+                  ? `<button class="btn xs" style="background:var(--iris-soft); border-color:rgba(86,70,198,0.28); color:var(--iris);" onclick="focusAgent('${esc(t.active_followup.agent_name)}', '${esc(t.active_followup.pane_id || '')}')" title="聚焦到该任务的衍生对话终端">聚焦对话 ↗</button>
+                     <button class="btn ghost-danger xs" onclick="closeFollowupAgent('${esc(t.active_followup.subtask_id)}')" title="结束并回收该任务的衍生对话，恢复任务为已完成">结束对话</button>`
+                  : `<button class="btn xs" onclick="openTaskFollowupModal('${esc(t.id)}')" title="围绕整个任务上下文启动衍生对话子 Agent">继续对话</button>`
+                }
+                ${(t.status === "done" || c.done > 0) ? `<button class="btn ${t.status === 'done' ? 'emerald' : ''} xs" onclick="openResultModal('${esc(t.id)}')">查看成果</button>` : ""}
+                <button class="btn ghost xs" onclick="toggleTaskExpand('${esc(t.id)}')">${isOpen ? "收起" : `明细 (${subs.length})`}</button>
+                <button class="btn ghost-danger xs" onclick="openDeleteModal('${esc(t.id)}', '${esc(t.title)}')" title="删除任务并关闭其终端">删除</button>
+              </span>
+            </div>
+
+            <div class="prog-bar">
+              <div class="seg-done" style="width:${(c.done / tot) * 100}%"></div>
+              <div class="seg-run" style="width:${(c.running / tot) * 100}%"></div>
+              <div class="seg-blk" style="width:${((c.blocked + (c.failed || 0)) / tot) * 100}%"></div>
+            </div>
+            ${taskAlertHtml}
+            ${(t.attachments && t.attachments.length) ? `
+              <div class="task-files">
+                ${t.attachments.map(p => {
+                  const fn = p.split("/").pop() || p;
+                  return `<span class="file-chip" title="${esc(p)}"><span>${fileIcon(fn)}</span><span class="fname">${esc(fn)}</span></span>`;
+                }).join("")}
+              </div>
+            ` : ""}
+            ${subHtml}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderAgents() {
+      const stack = document.getElementById("agentStack");
+      const q = (document.getElementById("agentSearch").value || "").trim().toLowerCase();
+      let agents = (state && state.agents) ? state.agents : [];
+
+      if (agentFilter !== "all") {
+        if (agentFilter === "blocked") {
+          agents = agents.filter(a => a.stalled || a.display_status === "stalled" || a.herdr_status === "blocked");
+        } else if (agentFilter === "idle") {
+          agents = agents.filter(a => !a.stalled && (a.display_status || a.herdr_status) === "idle");
+        } else {
+          agents = agents.filter(a => (a.display_status || a.herdr_status) === agentFilter);
+        }
+      }
+      if (q) {
+        agents = agents.filter(a =>
+          `${a.name} ${a.model} ${a.task_id} ${a.subtask_id} ${a.workspace_label} ${a.alert_reason || ""}`.toLowerCase().includes(q)
+        );
+      }
+
+      if (!agents.length) {
+        stack.innerHTML = `<div class="empty"><div class="empty-title">暂无任务关联的在线 Agent</div><div class="empty-desc">仅纳入调度任务的子 Agent 与总控会显示在这里；发布并派发任务后会实时出现。</div></div>`;
+        return;
+      }
+
+      stack.innerHTML = agents.map(a => {
+        const mc = modelClass(a.model || a.profile);
+        const av = modelAvatarMeta(mc);
+        const avatarBg = av.bg;
+        const avatarFg = av.fg;
+        const initials = a.role === "planner"
+          ? "PL"
+          : (a.role === "followup" ? "FW" : (a.role === "merge_push" ? "MP" : av.abbr));
+        const taskTag = a.role === "planner"
+          ? `${a.task_id} 拆解中 (Planner)`
+          : (a.role === "followup"
+            ? `${a.subtask_id} 衍生对话`
+            : (a.role === "merge_push"
+              ? `${a.subtask_id} 合并推送`
+              : (a.subtask_id || a.task_id || (a.role === "coordinator" ? "总控" : "独立会话"))));
+        const st = a.display_status || a.herdr_status;
+        const isAlert = st === "blocked" || st === "stalled";
+
+        return `
+          <div class="agent-row ${isAlert ? 'is-blocked' : ''}" onclick="focusAgent('${esc(a.name)}', '${esc(a.pane_id || '')}')">
+            <div class="agent-left">
+              <div class="agent-avatar" style="background:${avatarBg}; color:${avatarFg};">${initials}</div>
+              <div style="min-width:0;">
+                <div class="agent-title">
+                  <span>${esc(a.name)}</span>
+                  <span class="pill ${mc}">${esc(a.model)}</span>
+                </div>
+                <div class="agent-sub">${esc(taskTag)} · ${esc(a.pane_id)} · ${esc(a.workspace_label || a.workspace_id)}</div>
+                ${a.alert_reason ? `<div class="agent-alert-line">⚠ ${esc(a.alert_reason)}</div>` : ""}
+              </div>
+            </div>
+            <div class="agent-right">
+              <div class="agent-actions">
+                ${(isAlert && a.subtask_id && (a.role === "worker" || a.role === "merge_push")) ? `<button type="button" class="btn xs primary" onclick="event.stopPropagation(); resumeSubtask('${esc(a.subtask_id)}')">续跑</button>` : ""}
+                ${(a.role === "followup" && a.subtask_id) ? `<button type="button" class="btn ghost-danger xs" onclick="event.stopPropagation(); closeFollowupAgent('${esc(a.subtask_id)}')">结束对话</button>` : ""}
+                <button type="button" class="btn xs" onclick="event.stopPropagation(); openSendModal('${esc(a.name)}')">发文件</button>
+                <span class="jump-hint" style="opacity:1">跳转 ↗</span>
+              </div>
+              <span class="pill p-${esc(st)}">${esc(STATUS_CN[st] || st)}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderDigest() {
+      document.getElementById("digestBody").textContent = state.digest || "暂无任务汇报。";
+    }
+
+    function renderEvents() {
+      const stack = document.getElementById("eventStack");
+      const events = state.events || [];
+      if (!events.length) {
+        stack.innerHTML = `<div class="empty"><div class="empty-title">暂无调度动态</div></div>`;
+        return;
+      }
+      stack.innerHTML = events.map(ev => `
+        <div class="event-row">
+          <span style="font-family:var(--mono); font-size:11.5px; color:var(--ink-3)">${esc(ev.ts)}</span>
+          <span class="pill p-repo" style="justify-self:start">${esc(ev.kind)}</span>
+          <span>${ev.subtask_id ? `<strong style="font-family:var(--mono); color:var(--iris); margin-right:6px;">${esc(ev.subtask_id)}</strong>` : ""}${esc(ev.message)}</span>
+        </div>
+      `).join("");
+    }
+
+    function renderRepos() {
+      const repos = state.repos || [];
+      const grid = document.getElementById("repoGrid");
+      grid.innerHTML = repos.map(r => `
+        <div class="repo-card">
+          <div class="repo-head">
+            <span class="repo-name">${esc(r.name)}</span>
+            <span class="pill ${r.exists ? 'p-working' : 'p-failed'}">${r.exists ? '就绪' : '缺失'}</span>
+          </div>
+          <div class="repo-path">${esc(r.path)} · ${esc(r.default_base)}</div>
+          <div class="repo-hint">${esc(r.build_hint || "标准隔离 worktree 调度")}</div>
+        </div>
+      `).join("");
+
+      const sel = document.getElementById("fRepo");
+      if (sel.options.length <= 1 && repos.length) {
+        repos.forEach(r => {
+          const opt = document.createElement("option");
+          opt.value = r.name;
+          opt.textContent = `${r.name} · ${r.path}`;
+          sel.appendChild(opt);
+        });
+      }
+    }
+
+    async function apiPost(path, payload = {}) {
+      const res = await fetch(`${API_BASE}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function focusAgent(target, paneId = "") {
+      try {
+        const res = await apiPost("/api/focus", { target, pane_id: paneId, activate_app: true });
+        const appNote = res.activated_app ? `已切换到 ${res.activated_app} 并` : "已在 Herdr 中";
+        showToast(`${appNote}聚焦到 ${target || paneId}`);
+      } catch (e) {
+        showToast(`聚焦失败：${e.message}`);
+      }
+    }
+
+    async function resumeSubtask(subtaskId) {
+      try {
+        const res = await apiPost("/api/agent/resume", { subtask_id: subtaskId });
+        showToast(`已向 ${res.result.target} 发送续跑指令`);
+        fetchState();
+      } catch (e) {
+        showToast(`续跑失败：${e.message}`);
+      }
+    }
+
+    async function triggerDispatch(taskId = null) {
+      try {
+        const res = await apiPost("/api/dispatch", { task_id: taskId });
+        const n = (res.result.launched || []).length;
+        const held = (res.result.held || []).length;
+        showToast(`派发完成：新启动 ${n} 个，暂缓 ${held} 个`);
+        fetchState();
+      } catch (e) {
+        showToast(`派发失败：${e.message}`);
+      }
+    }
+
+    async function startCoordinator() {
+      try {
+        await apiPost("/api/coordinator/start", { focus: true });
+        showToast("已打开并聚焦到总控 Agent");
+        fetchState();
+      } catch (e) {
+        showToast(`启动总控失败：${e.message}`);
+      }
+    }
+
+    async function cleanupDoneAgents() {
+      try {
+        const res = await apiPost("/api/cleanup", { all_done: true });
+        const n = (res.cleaned || []).length;
+        showToast(n ? `已回收 ${n} 个已完成子 Agent 窗口与 worktree` : "当前没有待清理的已完成窗口");
+        fetchState();
+      } catch (e) {
+        showToast(`清理失败：${e.message}`);
+      }
+    }
+
+    function openSubmitModal() {
+      submitRequestId = genRequestId();
+      isSubmittingTask = false;
+      const btn = document.getElementById("submitTaskBtn");
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "发布并启动并行 Planner";
+      }
+      document.getElementById("submitModal").classList.add("open");
+      setTimeout(() => document.getElementById("fTitle").focus(), 40);
+    }
+    function closeSubmitModal() {
+      document.getElementById("submitModal").classList.remove("open");
+    }
+
+    function openDeleteModal(taskId, title) {
+      deleteTargetId = taskId;
+      isDeletingTask = false;
+      document.getElementById("deleteTaskId").textContent = taskId;
+      document.getElementById("deleteTaskTitle").textContent = title || "";
+      const btn = document.getElementById("confirmDeleteBtn");
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "确认删除";
+      }
+      document.getElementById("deleteModal").classList.add("open");
+    }
+    function closeDeleteModal() {
+      document.getElementById("deleteModal").classList.remove("open");
+    }
+
+    function openSendModal(target) {
+      sendTarget = target;
+      document.getElementById("sendTargetName").textContent = target;
+      document.getElementById("sendModal").classList.add("open");
+      setTimeout(() => document.getElementById("sMsg").focus(), 40);
+    }
+    function closeSendModal() {
+      document.getElementById("sendModal").classList.remove("open");
+    }
+
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        closeSubmitModal();
+        closeDeleteModal();
+        closeSendModal();
+        closeFollowupModal();
+        closeMergePushModal();
+        closeResultModal();
+      }
+    });
+
+    async function openMergePushModal(taskId, preselectRepo = "") {
+      mergePushBundle = null;
+      isStartingMergePush = false;
+      document.getElementById("mpTaskId").textContent = taskId;
+      document.getElementById("mpTaskSub").textContent = "正在读取仓库改动、集成分支与目标分支清单...";
+      document.getElementById("mpRepoList").innerHTML = `<div style="font-size:12.5px; color:var(--ink-3); padding:10px 0;">正在检查仓库改动与可用分支...</div>`;
+      const btn = document.getElementById("startMergePushBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "加载中...";
+      }
+      document.getElementById("mergePushModal").classList.add("open");
+
+      try {
+        const res = await fetch(`${API_BASE}/api/task/merge-push/info?task_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        mergePushBundle = data;
+        document.getElementById("mpTaskSub").textContent = `${data.task.title} · 选择要合并推送的目标分支（隔离 worktree 处理冲突，不影响主目录）`;
+        renderMergePushRepos(preselectRepo);
+      } catch (e) {
+        document.getElementById("mpRepoList").innerHTML = `<div style="font-size:12.5px; color:var(--coral); padding:10px 0;">读取失败：${esc(e.message)}</div>`;
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "启动合并推送 Agent";
+        }
+      }
+    }
+
+    function closeMergePushModal() {
+      document.getElementById("mergePushModal").classList.remove("open");
+    }
+
+    function toggleCustomBranchInput(idx) {
+      const sel = document.getElementById(`mpBranchSel-${idx}`);
+      const inp = document.getElementById(`mpBranchCustom-${idx}`);
+      if (!sel || !inp) return;
+      const isCustom = sel.value === "__custom__";
+      inp.style.display = isCustom ? "block" : "none";
+      if (isCustom) inp.focus();
+    }
+
+    function updateMpFileCount(repoIdx) {
+      const repos = mergePushBundle?.repos || [];
+      const r = repos[repoIdx];
+      if (!r) return;
+      const items = r.file_items || [];
+      let kept = 0;
+      let excluded = 0;
+      for (let j = 0; j < items.length; j++) {
+        const cb = document.getElementById(`mpFile-${repoIdx}-${j}`);
+        const row = document.getElementById(`mpFileRow-${repoIdx}-${j}`);
+        const isOn = cb ? cb.checked : !items[j].auto_excluded;
+        if (isOn) kept++;
+        else excluded++;
+        if (row) row.classList.toggle("is-excluded", !isOn);
+      }
+      const statEl = document.getElementById(`mpFilesStat-${repoIdx}`);
+      if (statEl) {
+        statEl.innerHTML = `拟提交 <strong>${kept}/${items.length}</strong> 个文件`
+          + (excluded > 0 ? ` · <span style="color:var(--amber); font-weight:600;">已筛除 ${excluded} 个</span>` : "");
+      }
+    }
+
+    function resetMpFileFilter(repoIdx) {
+      const items = mergePushBundle?.repos?.[repoIdx]?.file_items || [];
+      for (let j = 0; j < items.length; j++) {
+        const cb = document.getElementById(`mpFile-${repoIdx}-${j}`);
+        if (cb) cb.checked = !items[j].auto_excluded;
+      }
+      updateMpFileCount(repoIdx);
+    }
+
+    function renderMergePushRepos(preselectRepo = "") {
+      const box = document.getElementById("mpRepoList");
+      const btn = document.getElementById("startMergePushBtn");
+      const repos = mergePushBundle?.repos || [];
+      if (!repos.length) {
+        box.innerHTML = `<div style="font-size:12.5px; color:var(--ink-3); padding:10px 0;">该任务没有检测到需要合并推送的仓库分支改动。</div>`;
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "无可推送改动";
+        }
+        return;
+      }
+
+      box.innerHTML = repos.map((r, idx) => {
+        const checked = preselectRepo ? (r.repo === preselectRepo) : (r.has_changes || repos.length === 1);
+        const branches = r.branches && r.branches.length ? r.branches : [r.default_target_branch || "main"];
+        const defTarget = r.default_target_branch || "main";
+        const remotes = r.remotes || [];
+        const activeAg = r.active_agent || null;
+        const fileItems = r.file_items || [];
+        const autoExclCnt = Number(r.auto_excluded_count || 0);
+        const keptCnt = Math.max(0, fileItems.length - autoExclCnt);
+
+        const filesHtml = fileItems.length ? `
+          <div class="mp-files-box">
+            <div class="mp-files-bar">
+              <span id="mpFilesStat-${idx}">拟提交 <strong>${keptCnt}/${fileItems.length}</strong> 个文件${autoExclCnt > 0 ? ` · <span style="color:var(--amber); font-weight:600;">已自动筛除 ${autoExclCnt} 个临时/无用文件</span>` : ""}</span>
+              <button type="button" class="btn ghost xs" style="padding:2px 7px; font-size:11px;" onclick="resetMpFileFilter(${idx})">恢复自动筛选</button>
+            </div>
+            <div class="mp-file-list">
+              ${fileItems.map((fi, j) => `
+                <label id="mpFileRow-${idx}-${j}" class="mp-file-row ${fi.auto_excluded ? "is-excluded" : ""}" title="${esc(fi.path)}${fi.exclude_reason ? `（${fi.exclude_reason}）` : ""}">
+                  <span class="mp-file-left">
+                    <input type="checkbox" id="mpFile-${idx}-${j}" ${fi.auto_excluded ? "" : "checked"} onchange="updateMpFileCount(${idx})" />
+                    <span class="mp-file-st">${esc(fi.status || "M")}</span>
+                    <span class="mp-file-path">${esc(fi.path)}</span>
+                  </span>
+                  ${fi.auto_excluded ? `<span class="mp-file-reason">${esc(fi.exclude_reason || "自动筛除")}</span>` : ""}
+                </label>
+              `).join("")}
+            </div>
+          </div>
+        ` : (r.diff_stat ? `<div class="mp-diff-preview">${esc(r.diff_stat)}</div>` : "");
+
+        return `
+          <div class="mp-repo-item" data-mp-idx="${idx}">
+            <div class="mp-repo-head">
+              <label class="mp-repo-check">
+                <input type="checkbox" id="mpCheck-${idx}" ${checked ? "checked" : ""} />
+                <span class="pill p-repo">${esc(r.repo)}</span>
+                <span style="font-family:var(--mono); font-size:11.5px; color:var(--emerald); font-weight:600;">${esc(r.source_branch || "(未找到分支)")}</span>
+              </label>
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-family:var(--mono); font-size:11px; color:var(--ink-3);">${r.commits_count || 0} commits · ${r.changed_files_count || 0} files</span>
+                ${r.already_merged_into_default ? `<span class="pill p-done" style="font-size:10px; padding:1px 6px;">已合入默认分支</span>` : ""}
+                ${activeAg ? `<button type="button" class="btn sky xs" onclick="focusAgent('${esc(activeAg.agent_name)}', '${esc(activeAg.pane_id || '')}')">推送中 ↗</button>` : ""}
+              </div>
+            </div>
+            <div class="mp-branch-grid">
+              <div>
+                <label>目标分支（合入并推送到）</label>
+                <select id="mpBranchSel-${idx}" onchange="toggleCustomBranchInput(${idx})">
+                  ${branches.map(b => `<option value="${esc(b)}" ${b === defTarget ? "selected" : ""}>${esc(b)}${b === defTarget ? "（默认）" : ""}</option>`).join("")}
+                  <option value="__custom__">+ 自定义 / 新建分支...</option>
+                </select>
+                <input id="mpBranchCustom-${idx}" type="text" placeholder="输入目标分支名，例如 main / feat/xxx" style="display:none; margin-top:6px;" />
+              </div>
+              <div>
+                <label>远端 Remote</label>
+                <select id="mpRemoteSel-${idx}">
+                  ${remotes.length
+                    ? remotes.map(rm => `<option value="${esc(rm)}" ${rm === r.default_remote ? "selected" : ""}>${esc(rm)}</option>`).join("")
+                    : `<option value="">仅本地分支（无 remote）</option>`
+                  }
+                </select>
+              </div>
+            </div>
+            ${filesHtml}
+          </div>
+        `;
+      }).join("");
+
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "启动合并推送 Agent";
+      }
+    }
+
+    async function submitMergePush() {
+      if (isStartingMergePush || !mergePushBundle) return;
+      const repos = mergePushBundle.repos || [];
+      const targets = [];
+      for (let i = 0; i < repos.length; i++) {
+        const chk = document.getElementById(`mpCheck-${i}`);
+        if (!chk || !chk.checked) continue;
+        const sel = document.getElementById(`mpBranchSel-${i}`);
+        const customInp = document.getElementById(`mpBranchCustom-${i}`);
+        const remSel = document.getElementById(`mpRemoteSel-${i}`);
+        const targetBranch = sel?.value === "__custom__"
+          ? (customInp?.value || "").trim()
+          : (sel?.value || repos[i].default_target_branch || "main");
+        if (!targetBranch) {
+          showToast(`请为 ${repos[i].repo} 填写目标分支名称`);
+          return;
+        }
+        const fileItems = repos[i].file_items || [];
+        const excludeFiles = [];
+        for (let j = 0; j < fileItems.length; j++) {
+          const fcb = document.getElementById(`mpFile-${i}-${j}`);
+          if (fcb && !fcb.checked) {
+            excludeFiles.push(fileItems[j].path);
+          }
+        }
+        if (fileItems.length > 0 && excludeFiles.length === fileItems.length) {
+          showToast(`${repos[i].repo} 至少需要保留一个提交文件（或取消勾选该仓库）`);
+          return;
+        }
+        targets.push({
+          repo: repos[i].repo,
+          source_branch: repos[i].source_branch || "",
+          target_branch: targetBranch,
+          remote: remSel ? remSel.value : (repos[i].default_remote || ""),
+          exclude_files: excludeFiles,
+        });
+      }
+      if (!targets.length) {
+        showToast("请至少勾选一个需要合并推送的仓库");
+        return;
+      }
+
+      isStartingMergePush = true;
+      const btn = document.getElementById("startMergePushBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "正在拉起合并推送 Agent...";
+      }
+      try {
+        const res = await apiPost("/api/task/merge-push", {
+          task_id: mergePushBundle.task.id,
+          targets,
+          profile: document.getElementById("mpProfile")?.value || "architect",
+          note: (document.getElementById("mpNote")?.value || "").trim(),
+          focus: Boolean(document.getElementById("mpFocus")?.checked),
+        });
+        closeMergePushModal();
+        closeResultModal();
+        const noteEl = document.getElementById("mpNote");
+        if (noteEl) noteEl.value = "";
+        const launched = res.result.launched || [];
+        const reused = res.result.reused || [];
+        if (launched.length) {
+          const desc = launched.map(x => `${x.repo}→${x.target_branch} (${x.agent_name})`).join("、");
+          showToast(`已启动合并推送 Agent：${desc}`);
+        } else if (reused.length) {
+          showToast(`合并推送 Agent ${reused[0].agent_name} 已在运行，已直接聚焦`);
+        }
+        fetchState();
+      } catch (e) {
+        showToast(`启动合并推送失败：${e.message}`);
+      } finally {
+        isStartingMergePush = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "启动合并推送 Agent";
+        }
+      }
+    }
+
+    function updateReaderFollowupControls() {
+      const btn = document.getElementById("resFollowupBtn");
+      const closeBtn = document.getElementById("resCloseFollowupBtn");
+      const fw = readerBundle?.active_followup || null;
+      if (!btn || !closeBtn) return;
+      if (fw) {
+        const stTxt = STATUS_CN[fw.display_status] || fw.display_status;
+        btn.textContent = `聚焦到对话 (${stTxt}) ↗`;
+        btn.className = "btn xs";
+        btn.style.background = "var(--iris-soft)";
+        btn.style.borderColor = "rgba(86, 70, 198, 0.32)";
+        btn.style.color = "var(--iris)";
+        closeBtn.style.display = "inline-flex";
+      } else {
+        btn.textContent = "基于此成果对话";
+        btn.className = "btn primary xs";
+        btn.style.background = "";
+        btn.style.borderColor = "";
+        btn.style.color = "";
+        closeBtn.style.display = "none";
+      }
+    }
+
+    async function handleReaderFollowupAction() {
+      const fw = readerBundle?.active_followup || null;
+      if (fw) {
+        await focusAgent(fw.agent_name, fw.pane_id || "");
+        closeResultModal();
+        return;
+      }
+      openFollowupModal();
+    }
+
+    async function closeReaderFollowup() {
+      const fw = readerBundle?.active_followup || null;
+      if (!fw) return;
+      await closeFollowupAgent(fw.subtask_id);
+      if (readerBundle) {
+        readerBundle.active_followup = null;
+        updateReaderFollowupControls();
+      }
+    }
+
+    function _collectTaskRepos(taskObj) {
+      const configured = new Set((state?.repos || []).map(r => r.name));
+      const list = [];
+      const add = r => {
+        if (r && r !== "CROSS" && (!configured.size || configured.has(r)) && !list.includes(r)) {
+          list.push(r);
+        }
+      };
+      add(taskObj?.repo);
+      for (const s of (taskObj?.subtasks || [])) {
+        if ((s.subtask_kind || "task") === "task") add(s.repo);
+      }
+      return list;
+    }
+
+    function _populateFollowupModal(ctx) {
+      followupContext = ctx;
+      isStartingFollowup = false;
+      const btn = document.getElementById("startFollowupBtn");
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "启动衍生子 Agent";
+      }
+
+      const titleEl = document.getElementById("fwModalTitle");
+      const subEl = document.getElementById("fwContextSub");
+      const qLabelEl = document.getElementById("fwQuestionLabel");
+      const scopeField = document.getElementById("fwScopeField");
+      const scopeSel = document.getElementById("fwScope");
+      const repoField = document.getElementById("fwRepoField");
+      const repoSel = document.getElementById("fwRepo");
+
+      const hasDeliverable = Boolean(ctx.deliverablePath);
+      if (scopeField && scopeSel) {
+        if (hasDeliverable) {
+          scopeField.style.display = "block";
+          scopeSel.innerHTML = `
+            <option value="deliverable">聚焦当前成果文档：${esc(ctx.deliverableName || ctx.deliverablePath)}（同时含任务上下文）</option>
+            <option value="task">整个任务 ${esc(ctx.taskId)}（全量需求、所有子任务与各仓集成分支）</option>
+          `;
+          scopeSel.value = ctx.mode === "task" ? "task" : "deliverable";
+        } else {
+          scopeField.style.display = "none";
+          scopeSel.value = "task";
+        }
+      }
+
+      const repos = ctx.candidateRepos || [];
+      if (repoField && repoSel) {
+        if (repos.length > 1) {
+          repoField.style.display = "block";
+          repoSel.innerHTML = repos.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("");
+          repoSel.value = (ctx.repo && repos.includes(ctx.repo)) ? ctx.repo : repos[0];
+        } else {
+          repoField.style.display = "none";
+          repoSel.innerHTML = "";
+        }
+      }
+
+      if (ctx.mode === "task" || !hasDeliverable) {
+        if (titleEl) titleEl.textContent = `围绕整个任务继续对话 · ${ctx.taskId}`;
+        if (subEl) subEl.textContent = `${ctx.taskTitle} · 继承全部子任务进展、原始需求与各仓库集成分支`;
+        if (qLabelEl) qLabelEl.textContent = "首轮问题或展开方向（可留空，先让 Agent 通读整个任务进展待命）";
+      } else {
+        if (titleEl) titleEl.textContent = `基于成果发起衍生对话 · ${ctx.taskId}`;
+        if (subEl) subEl.textContent = `围绕「${ctx.deliverableName || ctx.deliverablePath}」创建衍生子 Agent（也可在下方切换为整个任务）`;
+        if (qLabelEl) qLabelEl.textContent = "首轮问题或展开方向（可留空，先让 Agent 精读成果待命）";
+      }
+
+      document.getElementById("followupModal").classList.add("open");
+      setTimeout(() => document.getElementById("fwQuestion").focus(), 40);
+    }
+
+    function openTaskFollowupModal(taskId) {
+      const t = (state?.tasks || []).find(x => x.id === taskId);
+      if (!t) {
+        showToast(`未找到任务 ${taskId}`);
+        return;
+      }
+      if (t.active_followup) {
+        focusAgent(t.active_followup.agent_name, t.active_followup.pane_id || "");
+        return;
+      }
+      const repos = _collectTaskRepos(t);
+      _populateFollowupModal({
+        taskId: t.id,
+        taskTitle: t.title || "",
+        mode: "task",
+        deliverablePath: "",
+        deliverableName: "",
+        repo: repos[0] || (t.repo !== "CROSS" ? t.repo : ""),
+        ref: "",
+        candidateRepos: repos,
+      });
+    }
+
+    function openFollowupModal() {
+      if (!readerBundle) return;
+      const d = readerActiveDeliverable;
+      const t = (state?.tasks || []).find(x => x.id === readerBundle.task.id) || {
+        ...readerBundle.task,
+        subtasks: readerBundle.subtasks || [],
+      };
+      const repos = _collectTaskRepos(t);
+      const docPath = d ? (d.rel_path || d.path) : "";
+      const docName = d ? d.name : (readerCurrentDoc?.name || readerBundle.task.title);
+      _populateFollowupModal({
+        taskId: readerBundle.task.id,
+        taskTitle: readerBundle.task.title || "",
+        mode: docPath ? "deliverable" : "task",
+        deliverablePath: docPath,
+        deliverableName: docName,
+        repo: d?.repo || repos[0] || "",
+        ref: d?.ref || "",
+        candidateRepos: repos,
+      });
+    }
+
+    function closeFollowupModal() {
+      document.getElementById("followupModal").classList.remove("open");
+    }
+
+    async function submitFollowup() {
+      if (isStartingFollowup || !followupContext) return;
+      isStartingFollowup = true;
+      const btn = document.getElementById("startFollowupBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "正在拉起子 Agent...";
+      }
+      const scopeField = document.getElementById("fwScopeField");
+      const scopeSel = document.getElementById("fwScope");
+      const repoField = document.getElementById("fwRepoField");
+      const repoSel = document.getElementById("fwRepo");
+      const useTaskWide = (scopeField && scopeField.style.display !== "none" && scopeSel)
+        ? (scopeSel.value === "task")
+        : (followupContext.mode === "task" || !followupContext.deliverablePath);
+      const chosenRepo = (repoField && repoField.style.display !== "none" && repoSel && repoSel.value)
+        ? repoSel.value
+        : (followupContext.repo || "");
+
+      const payload = {
+        task_id: followupContext.taskId,
+        deliverable_path: useTaskWide ? "" : (followupContext.deliverablePath || ""),
+        deliverable_name: useTaskWide ? "" : (followupContext.deliverableName || ""),
+        repo: chosenRepo,
+        ref: useTaskWide ? "" : (followupContext.ref || ""),
+        profile: document.getElementById("fwProfile").value,
+        question: document.getElementById("fwQuestion").value.trim(),
+        attachments: draftFiles.followup.map(f => f.path),
+        focus: document.getElementById("fwFocus").checked,
+      };
+      try {
+        const res = await apiPost("/api/task/followup", payload);
+        closeFollowupModal();
+        closeResultModal();
+        document.getElementById("fwQuestion").value = "";
+        draftFiles.followup = [];
+        renderFileChips("followup");
+        showToast(
+          res.result.reused
+            ? `该任务已有衍生对话，已直接聚焦到 ${res.result.agent_name}`
+            : `已创建${useTaskWide ? "任务级" : "成果"}衍生对话 ${res.result.agent_name}（${res.result.subtask_id}）`
+        );
+        fetchState();
+      } catch (e) {
+        showToast(`启动衍生对话失败：${e.message}`);
+      } finally {
+        isStartingFollowup = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "启动衍生子 Agent";
+        }
+      }
+    }
+
+    async function closeFollowupAgent(subtaskId) {
+      try {
+        await apiPost("/api/followup/close", { subtask_id: subtaskId });
+        showToast(`已结束并回收衍生对话 ${subtaskId}`);
+        fetchState();
+      } catch (e) {
+        showToast(`结束对话失败：${e.message}`);
+      }
+    }
+
+    /* Built-in XSS-safe Editorial Markdown Renderer */
+    function renderInlineMd(raw) {
+      let s = esc(raw);
+      s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+      s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:var(--sky)">$1</a>');
+      return s;
+    }
+
+    function renderMarkdown(md) {
+      const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+      const out = [];
+      let i = 0;
+      let inCode = false;
+      let codeLines = [];
+
+      while (i < lines.length) {
+        const line = lines[i];
+        if (line.trim().startsWith("```")) {
+          if (!inCode) {
+            inCode = true;
+            codeLines = [];
+          } else {
+            inCode = false;
+            out.push(`<pre><code>${esc(codeLines.join("\n"))}</code></pre>`);
+          }
+          i++;
+          continue;
+        }
+        if (inCode) {
+          codeLines.push(line);
+          i++;
+          continue;
+        }
+        if (!line.trim()) {
+          i++;
+          continue;
+        }
+        if (/^---+$/.test(line.trim())) {
+          out.push("<hr />");
+          i++;
+          continue;
+        }
+        const hm = line.match(/^(#{1,4})\s+(.*)$/);
+        if (hm) {
+          const lvl = hm[1].length;
+          out.push(`<h${lvl}>${renderInlineMd(hm[2])}</h${lvl}>`);
+          i++;
+          continue;
+        }
+        if (line.trim().startsWith(">")) {
+          const q = [];
+          while (i < lines.length && lines[i].trim().startsWith(">")) {
+            q.push(renderInlineMd(lines[i].trim().replace(/^>\s?/, "")));
+            i++;
+          }
+          out.push(`<blockquote>${q.join("<br />")}</blockquote>`);
+          continue;
+        }
+        // Markdown table
+        if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+          const parseRow = r => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+          const headers = parseRow(line);
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+            rows.push(parseRow(lines[i]));
+            i++;
+          }
+          const ths = headers.map(h => `<th>${renderInlineMd(h)}</th>`).join("");
+          const trs = rows.map(r => `<tr>${r.map(c => `<td>${renderInlineMd(c)}</td>`).join("")}</tr>`).join("");
+          out.push(`<div class="md-table-wrap"><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`);
+          continue;
+        }
+        // Unordered list
+        if (/^\s*[-*+]\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+            items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*[-*+]\s+/, ""))}</li>`);
+            i++;
+          }
+          out.push(`<ul>${items.join("")}</ul>`);
+          continue;
+        }
+        // Ordered list
+        if (/^\s*\d+\.\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+            items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+            i++;
+          }
+          out.push(`<ol>${items.join("")}</ol>`);
+          continue;
+        }
+        // Paragraph
+        const para = [];
+        while (
+          i < lines.length &&
+          lines[i].trim() &&
+          !/^(#{1,4}\s+|```|---+$|>|\s*[-*+]\s+|\s*\d+\.\s+)/.test(lines[i])
+        ) {
+          para.push(renderInlineMd(lines[i]));
+          i++;
+        }
+        out.push(`<p>${para.join("<br />")}</p>`);
+      }
+      if (inCode) {
+        out.push(`<pre><code>${esc(codeLines.join("\n"))}</code></pre>`);
+      }
+      return `<div class="md-view">${out.join("")}</div>`;
+    }
+
+    async function openResultModal(taskId) {
+      readerBundle = null;
+      readerCurrentDoc = null;
+      readerRawMode = false;
+      document.getElementById("resToggleRawBtn").textContent = "看原文";
+      document.getElementById("resTaskId").textContent = taskId;
+      document.getElementById("resTaskTitle").textContent = "";
+      document.getElementById("resTaskMeta").textContent = "加载成果清单中...";
+      document.getElementById("resDocList").innerHTML = "";
+      document.getElementById("resSubList").innerHTML = "";
+      document.getElementById("resContent").innerHTML = `<div class="empty"><div class="empty-title">正在读取成果清单...</div></div>`;
+      document.getElementById("resultModal").classList.add("open");
+
+      try {
+        const res = await fetch(`${API_BASE}/api/task/results?task_id=${encodeURIComponent(taskId)}`, { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        readerBundle = data;
+        renderResultSidebar();
+        if (data.deliverables && data.deliverables.length) {
+          await loadDeliverable(0);
+        } else {
+          renderSubtaskSummaryOverview();
+        }
+      } catch (e) {
+        document.getElementById("resContent").innerHTML = `<div class="empty"><div class="empty-title">读取成果失败</div><div class="empty-desc">${esc(e.message)}</div></div>`;
+      }
+    }
+
+    function closeResultModal() {
+      document.getElementById("resultModal").classList.remove("open");
+    }
+
+    function renderResultSidebar() {
+      if (!readerBundle) return;
+      const t = readerBundle.task;
+      updateReaderFollowupControls();
+      const subs = readerBundle.subtasks || [];
+      const doneCnt = subs.filter(s => s.status === "done").length;
+      document.getElementById("resTaskTitle").textContent = t.title;
+      document.getElementById("resTaskMeta").textContent = `${t.repo} · ${STATUS_CN[t.status] || t.status} · ${doneCnt}/${subs.length} 子任务完成 · ${(readerBundle.deliverables || []).length} 个产物文件`;
+
+      const docs = readerBundle.deliverables || [];
+      const docList = document.getElementById("resDocList");
+      if (!docs.length) {
+        docList.innerHTML = `<div style="font-size:12px; color:var(--ink-3);">暂无独立产物文档</div>`;
+      } else {
+        docList.innerHTML = docs.map((d, idx) => `
+          <button type="button" class="doc-item" id="docItem-${idx}" onclick="loadDeliverable(${idx})">
+            <div class="doc-item-name">
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${fileIcon(d.name)} ${esc(d.name)}</span>
+              ${d.is_primary ? `<span class="pill p-working" style="font-size:10px; padding:1px 6px;">主成果</span>` : ""}
+            </div>
+            <div class="doc-item-sub">${esc(d.repo || "报告")} · ${esc(d.rel_path || d.path)}</div>
+          </button>
+        `).join("");
+      }
+
+      const integs = readerBundle.integrations || [];
+      const integWrap = document.getElementById("resIntegWrap");
+      if (integs.length) {
+        integWrap.style.display = "block";
+        document.getElementById("resIntegList").innerHTML = integs.map(ig => `
+          <div class="integ-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <strong style="font-family:var(--mono); color:var(--ink)">${esc(ig.repo)}</strong>
+              <span style="display:flex; gap:5px; flex-wrap:wrap;">
+                ${ig.already_pushed ? "" : `<button type="button" class="btn sky xs" onclick="openMergePushModal('${esc(t.id)}', '${esc(ig.repo)}')">合并提交推送</button>`}
+                <button type="button" class="btn xs" onclick="revealRepoInFinder('${esc(ig.repo)}', '${esc(ig.integration_branch)}')">Finder 打开</button>
+                <button type="button" class="btn xs" onclick="copyText('${esc(ig.merge_cmd)}', '已复制 git merge 命令')">复制合并命令</button>
+              </span>
+            </div>
+            <div style="font-family:var(--mono); font-size:11px; color:var(--emerald)">${esc(ig.integration_branch)}</div>
+            ${ig.diff_stat ? `<div class="integ-stat">${esc(ig.diff_stat)}</div>` : ""}
+          </div>
+        `).join("");
+      } else {
+        integWrap.style.display = "none";
+      }
+
+      document.getElementById("resSubList").innerHTML = subs.map(s => `
+        <button type="button" class="doc-item" onclick="renderSubtaskSummaryOverview('${esc(s.id)}')">
+          <div class="doc-item-name">
+            <span style="font-family:var(--mono); font-size:11.5px;">${esc(s.id)}</span>
+            <span class="pill p-${esc(s.status)}" style="font-size:10px; padding:1px 6px;">${esc(STATUS_CN[s.status] || s.status)}</span>
+          </div>
+          <div class="doc-item-sub" title="${esc(s.summary || s.title)}">${esc(s.summary || s.title)}</div>
+        </button>
+      `).join("");
+    }
+
+    async function loadDeliverable(idx) {
+      if (!readerBundle) return;
+      const d = (readerBundle.deliverables || [])[idx];
+      if (!d) return;
+      readerActiveDeliverable = d;
+      document.querySelectorAll("#resDocList .doc-item").forEach((el, i) => el.classList.toggle("active", i === idx));
+      document.getElementById("resActiveName").textContent = d.name;
+      document.getElementById("resActivePath").textContent = d.path;
+      document.getElementById("resContent").innerHTML = `<div class="empty"><div class="empty-title">正在读取 ${esc(d.name)}...</div></div>`;
+
+      try {
+        const qs = new URLSearchParams({
+          task_id: readerBundle.task.id,
+          path: d.rel_path || d.path,
+          repo: d.repo || "",
+          ref: d.ref || "",
+        });
+        const res = await fetch(`${API_BASE}/api/artifact?${qs.toString()}`, { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        readerCurrentDoc = data;
+        const pill = document.getElementById("resSourcePill");
+        pill.style.display = "inline-flex";
+        pill.textContent = data.source === "git" ? "Git 分支直读" : "本地文件";
+        document.getElementById("resActivePath").textContent = data.path;
+        renderCurrentReaderBody();
+      } catch (e) {
+        readerCurrentDoc = null;
+        document.getElementById("resContent").innerHTML = `<div class="empty"><div class="empty-title">无法读取该文件</div><div class="empty-desc">${esc(e.message)}</div></div>`;
+      }
+    }
+
+    function renderSubtaskSummaryOverview(focusSubId = "") {
+      if (!readerBundle) return;
+      readerActiveDeliverable = null;
+      document.querySelectorAll("#resDocList .doc-item").forEach(el => el.classList.remove("active"));
+      const subs = focusSubId
+        ? (readerBundle.subtasks || []).filter(s => s.id === focusSubId)
+        : (readerBundle.subtasks || []);
+      const md = subs.map(s => [
+        `## ${s.id} — ${s.title}`,
+        `- **状态**: ${STATUS_CN[s.status] || s.status} | **仓库**: \`${s.repo}\` | **模型**: \`${s.assigned_profile || s.profile}\``,
+        s.merged_commit ? `- **集成分支提交**: \`${s.integration_branch || ""}\` @ \`${s.merged_commit}\`` : "",
+        "",
+        s.summary || "（暂无摘要）",
+        s.check_result ? `\n> 校验记录：${s.check_result}` : "",
+      ].filter(Boolean).join("\n")).join("\n\n---\n\n");
+
+      readerCurrentDoc = { name: focusSubId || `${readerBundle.task.id} 交付汇总`, path: readerBundle.task.id, source: "summary", content: md };
+      document.getElementById("resActiveName").textContent = readerCurrentDoc.name;
+      document.getElementById("resActivePath").textContent = "结构化交付摘要";
+      document.getElementById("resSourcePill").style.display = "none";
+      renderCurrentReaderBody();
+    }
+
+    function renderCurrentReaderBody() {
+      const box = document.getElementById("resContent");
+      if (!readerCurrentDoc) return;
+      const isMd = readerCurrentDoc.name.toLowerCase().endsWith(".md") || readerCurrentDoc.source === "summary";
+      if (!readerRawMode && isMd) {
+        box.innerHTML = renderMarkdown(readerCurrentDoc.content || "");
+      } else {
+        box.innerHTML = `<div class="raw-view">${esc(readerCurrentDoc.content || "")}</div>`;
+      }
+      box.scrollTop = 0;
+    }
+
+    function toggleReaderRaw() {
+      readerRawMode = !readerRawMode;
+      document.getElementById("resToggleRawBtn").textContent = readerRawMode ? "看排版" : "看原文";
+      renderCurrentReaderBody();
+    }
+
+    function copyText(txt, toastMsg) {
+      navigator.clipboard?.writeText(txt || "");
+      showToast(toastMsg || "已复制");
+    }
+    function copyReaderContent() {
+      if (!readerCurrentDoc) return;
+      copyText(readerCurrentDoc.content, `已复制 ${readerCurrentDoc.name} 内容`);
+    }
+    function copyReaderPath() {
+      if (!readerCurrentDoc) return;
+      copyText(readerCurrentDoc.path, "已复制文件路径");
+    }
+
+    async function revealReaderInFinder() {
+      if (!readerBundle) return;
+      const d = readerActiveDeliverable;
+      const doc = readerCurrentDoc;
+      const payload = d
+        ? {
+            task_id: readerBundle.task.id,
+            path: d.rel_path || d.path,
+            repo: d.repo || "",
+            ref: d.ref || "",
+            source: doc ? doc.source : (d.source || ""),
+          }
+        : {
+            task_id: readerBundle.task.id,
+            path: (doc && doc.source === "file") ? doc.path : "",
+            source: doc ? doc.source : "summary",
+          };
+      try {
+        const res = await apiPost("/api/artifact/reveal", payload);
+        showToast(res.exported ? `已从集成分支导出并在 Finder 中定位：${res.path}` : `已在 Finder 中打开：${res.path}`);
+      } catch (e) {
+        showToast(`在 Finder 中打开失败：${e.message}`);
+      }
+    }
+
+    async function revealRepoInFinder(repoName, gitRef = "") {
+      try {
+        const res = await apiPost("/api/artifact/reveal", {
+          task_id: readerBundle ? readerBundle.task.id : "",
+          repo: repoName,
+          ref: gitRef,
+          path: "",
+        });
+        showToast(`已在 Finder 中打开：${res.path}`);
+      } catch (e) {
+        showToast(`在 Finder 中打开失败：${e.message}`);
+      }
+    }
+
+    // Global Cmd+V paste support inside any open modal (screenshots & copied files)
+    document.addEventListener("paste", e => {
+      const submitOpen = document.getElementById("submitModal").classList.contains("open");
+      const sendOpen = document.getElementById("sendModal").classList.contains("open");
+      const fwOpen = document.getElementById("followupModal").classList.contains("open");
+      if (!submitOpen && !sendOpen && !fwOpen) return;
+      const items = Array.from(e.clipboardData?.items || []);
+      const files = [];
+      for (const it of items) {
+        if (it.kind === "file") {
+          const f = it.getAsFile();
+          if (f) {
+            const ext = (f.type && f.type.includes("/")) ? f.type.split("/")[1].replace("jpeg", "jpg") : "bin";
+            const named = f.name ? f : new File([f], `paste-${Date.now()}.${ext}`, { type: f.type });
+            files.push(named);
+          }
+        }
+      }
+      if (files.length) {
+        e.preventDefault();
+        handleFilePick(fwOpen ? "followup" : (sendOpen ? "send" : "submit"), files);
+      }
+    });
+
+    async function submitNewTask() {
+      if (isSubmittingTask) return;
+      const title = document.getElementById("fTitle").value.trim();
+      const repo = document.getElementById("fRepo").value;
+      const plannerProfile = (document.getElementById("fPlannerProfile")?.value || "").trim();
+      const description = document.getElementById("fDesc").value.trim();
+      const attachments = draftFiles.submit.map(f => f.path);
+      if (!title) {
+        showToast("请先输入任务标题");
+        return;
+      }
+      isSubmittingTask = true;
+      const btn = document.getElementById("submitTaskBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "发布中...";
+      }
+      try {
+        const res = await apiPost("/api/submit", {
+          title,
+          repo,
+          description,
+          attachments,
+          mode: "planner",
+          planner_profile: plannerProfile,
+          request_id: submitRequestId || genRequestId(),
+          async_planner: true,
+        });
+        closeSubmitModal();
+        document.getElementById("fTitle").value = "";
+        document.getElementById("fDesc").value = "";
+        const plSel = document.getElementById("fPlannerProfile");
+        if (plSel) plSel.value = "";
+        draftFiles.submit = [];
+        renderFileChips("submit");
+        if (res.deduplicated) {
+          showToast(`检测到重复提交，已直接保留任务 ${res.task.id}`);
+        } else {
+          showToast(`任务 ${res.task.id} 已发布${attachments.length ? `（含 ${attachments.length} 个附件）` : ""}，后台正在拉起独立 Planner`);
+        }
+        fetchState();
+      } catch (e) {
+        showToast(`发布失败：${e.message}`);
+      } finally {
+        isSubmittingTask = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "发布并启动并行 Planner";
+        }
+      }
+    }
+
+    async function confirmDeleteTask() {
+      if (isDeletingTask || !deleteTargetId) return;
+      isDeletingTask = true;
+      const btn = document.getElementById("confirmDeleteBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "删除中...";
+      }
+      try {
+        await apiPost("/api/task/delete", { task_id: deleteTargetId });
+        const deleted = deleteTargetId;
+        closeDeleteModal();
+        showToast(`已删除任务 ${deleted} 并回收对应终端与 worktree`);
+        fetchState();
+      } catch (e) {
+        showToast(`删除失败：${e.message}`);
+      } finally {
+        isDeletingTask = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "确认删除";
+        }
+      }
+    }
+
+    async function submitSendToAgent() {
+      const message = document.getElementById("sMsg").value.trim();
+      const attachments = draftFiles.send.map(f => f.path);
+      if (!message && !attachments.length) {
+        showToast("请输入消息或添加至少一个文件");
+        return;
+      }
+      try {
+        await apiPost("/api/agent/send", { target: sendTarget, message, attachments });
+        closeSendModal();
+        document.getElementById("sMsg").value = "";
+        draftFiles.send = [];
+        renderFileChips("send");
+        showToast(`已发送给 ${sendTarget}${attachments.length ? `（含 ${attachments.length} 个文件）` : ""}`);
+        fetchState();
+      } catch (e) {
+        showToast(`发送失败：${e.message}`);
+      }
+    }
+
+    function copyDigest() {
+      navigator.clipboard?.writeText(state?.digest || "");
+      showToast("已复制 Markdown 汇报");
+    }
+
+    bindDropzone("submit");
+    bindDropzone("send");
+    bindDropzone("followup");
+    fetchState();
+  </script>
+</body>
+</html>
