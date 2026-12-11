@@ -91,9 +91,10 @@ from .git_ops import (
     scopes_overlap,
     seed_worktree_caches,
     summarize_task_repo_delivery,
+    sync_base_branch,
 )
 from .herdr_client import HerdrClient, HerdrError
-from .mounted_agents import project_active_mounted_for_fleet
+from .mounted_agents import build_mounted_repair_task_spec, project_active_mounted_for_fleet
 from .prompts import (
     build_agent_attachment_prompt,
     build_coordinator_bootstrap_prompt,
@@ -3732,6 +3733,261 @@ def submit_task(
     return db.get_task(task["id"]) or task
 
 
+def dispatch_mounted_repair_task(
+    cfg: FleetConfig,
+    db: FleetDB,
+    herdr: HerdrClient,
+    *,
+    agent_id: str,
+    note: str = "",
+    repo: str = "",
+    priority: int | str = 1,
+    profile_name: str = "",
+    async_launch: bool = False,
+    focus: bool = False,
+) -> dict[str, Any]:
+    """Create a lightweight single-agent direct-repair task for a mounted agent anomaly."""
+    spec = build_mounted_repair_task_spec(
+        db,
+        agent_id,
+        note=note,
+        repo=repo,
+        priority=priority,
+        available_repos=list(cfg.repos.keys()),
+    )
+    aid = spec["agent_id"]
+    agent = spec["agent"]
+    agent_name = str(agent.get("name") or aid)
+    agent_source = str(agent.get("source") or "external")
+
+    chosen_repo = str(spec["repo"] or "CROSS").strip()
+    repo_cfg = cfg.repos.get(chosen_repo)
+    if repo_cfg is None and agent_source == "builtin":
+        for cand_repo in ("D-fleet", "herdr-fleet"):
+            if cand_repo in cfg.repos:
+                chosen_repo = cand_repo
+                repo_cfg = cfg.repos[cand_repo]
+                break
+
+    preferred_profile = str(profile_name or "").strip()
+    if not preferred_profile or preferred_profile not in cfg.profiles:
+        for cand_prof in (
+            cfg.simple_planner_profile,
+            cfg.coordinator_profile,
+            cfg.planner_profile,
+            cfg.reviewer_profile,
+        ):
+            if cand_prof and cand_prof in cfg.profiles:
+                preferred_profile = cand_prof
+                break
+    if not preferred_profile or preferred_profile not in cfg.profiles:
+        preferred_profile = next(iter(cfg.profiles.keys()))
+
+    active_counts: dict[str, int] = {}
+    pool_counts: dict[str, int] = {}
+    for s in db.list_subtasks():
+        if s["status"] in ("running", "blocked", "verifying"):
+            ap = s.get("assigned_profile") or s["profile"]
+            active_counts[ap] = active_counts.get(ap, 0) + 1
+            p_cfg = cfg.profiles.get(ap)
+            if p_cfg and p_cfg.auth_pool:
+                pool_counts[p_cfg.auth_pool] = pool_counts.get(p_cfg.auth_pool, 0) + 1
+
+    resolved_profile = _resolve_profile_slot(
+        cfg,
+        preferred_profile,
+        active_counts,
+        cfg.max_active_agents,
+        pool_counts=pool_counts,
+        pool_states=db.get_pool_states(),
+        profile_usage=db.get_profile_usage(),
+    )
+    eff_profile_name = resolved_profile or preferred_profile
+    profile = cfg.profiles[eff_profile_name]
+
+    task = db.create_task(
+        spec["title"],
+        chosen_repo,
+        description=spec["description"],
+        priority=spec["priority"],
+    )
+    task_id = task["id"]
+    sid = f"{task_id}-s1"
+    short_sid = "s1"
+    branch = f"fleet/{task_id.lower()}-{short_sid}"
+    integ_branch = make_integration_branch(task_id)
+    agent_handle = make_agent_name(task_id, short_sid, profile.label)
+
+    db.upsert_subtask(
+        sid,
+        task_id,
+        f"直修挂载异常：{agent_name}",
+        chosen_repo,
+        base_branch=repo_cfg.default_base if repo_cfg else "main",
+        write_scope=["*"],
+        depends_on=[],
+        profile=eff_profile_name,
+        prompt=spec["description"],
+        subtask_kind="task",
+        qa_status="skipped",
+    )
+    db.update_subtask(
+        sid,
+        status="running",
+        herdr_status="working",
+        assigned_profile=eff_profile_name,
+        agent_name=agent_handle,
+        agent_kind=profile.kind,
+        started_at=utc_now(),
+    )
+    db.update_task(task_id, status="running")
+    db.add_event(
+        "mounted_repair_dispatched",
+        f"已为异常挂载 Agent {aid} 派发 AI 直修任务 {task_id}（跳过拆解与 QA）",
+        task_id=task_id,
+        subtask_id=sid,
+    )
+
+    def _spawn_direct_worker(spawn_db: FleetDB) -> dict[str, Any]:
+        use_worktree = bool(repo_cfg and repo_cfg.path.exists() and (repo_cfg.path / ".git").exists())
+        if use_worktree and repo_cfg is not None:
+            wt_path = cfg.worktree_root / task_id / short_sid
+            repair_sync = sync_base_branch(repo_cfg.path, repo_cfg.default_base)
+            create_worktree(
+                repo_path=repo_cfg.path,
+                worktree_path=wt_path,
+                branch=branch,
+                base_ref=str(repair_sync.get("base_ref") or repo_cfg.default_base),
+            )
+        elif repo_cfg and repo_cfg.path.exists():
+            wt_path = repo_cfg.path
+        elif agent_source == "builtin":
+            wt_path = Path(__file__).resolve().parent.parent
+        else:
+            wt_path = Path.home()
+
+        env = {
+            **(repo_cfg.env if repo_cfg else {}),
+            **profile.env,
+            "HERDR_FLEET_ROLE": "mounted_repair",
+            "HERDR_FLEET_TASK": task_id,
+            "HERDR_FLEET_SUBTASK": sid,
+            "HERDR_FLEET_MODEL": profile.label,
+            "HERDR_FLEET_REPO": chosen_repo,
+        }
+        ws_label = f"{task_id}-fix-{sanitize_slug(aid, 12)}"
+        ws_id, tab_id, pane_id = herdr.workspace_create(
+            cwd=wt_path,
+            label=ws_label,
+            env=env,
+            focus=focus,
+        )
+        spawn_db.update_task(task_id, workspace_id=ws_id)
+        spawn_db.update_subtask(
+            sid,
+            branch=branch if use_worktree else None,
+            worktree_path=str(wt_path) if use_worktree else None,
+            integration_branch=integ_branch if use_worktree else None,
+            pane_id=pane_id,
+            tab_id=tab_id,
+            workspace_id=ws_id,
+            herdr_status="working",
+            status="running",
+            started_at=utc_now(),
+        )
+        brief_md = f"# 直修挂载异常：{agent_name}\n\n{spec['description']}\n"
+        brief_path = _write_brief(cfg, f"{sid}.md", brief_md)
+        try:
+            herdr.agent_start(
+                name=agent_handle,
+                kind=profile.kind,
+                pane_id=pane_id,
+                agent_args=_build_effective_agent_args(cfg, profile, agent_handle, wt_path),
+            )
+            herdr.pane_report_metadata(
+                pane_id,
+                title=f"fix:{aid[:20]}",
+                display_agent=profile.label,
+                tokens={
+                    "task": task_id,
+                    "subtask": short_sid,
+                    "model": profile.label,
+                    "profile": eff_profile_name,
+                },
+            )
+            _deliver_brief(
+                herdr,
+                agent_handle,
+                brief_path,
+                f"请立即读取直修简报 {brief_path} 并直接排查修复挂载 Agent {aid}",
+            )
+            spawn_db.record_dispatch(eff_profile_name, profile.auth_pool)
+            spawn_db.add_event(
+                "subtask_dispatched",
+                f"直修 Agent {agent_handle} ({eff_profile_name}) 已启动处理 {aid}",
+                task_id=task_id,
+                subtask_id=sid,
+            )
+            return {
+                "workspace_id": ws_id,
+                "tab_id": tab_id,
+                "pane_id": pane_id,
+                "agent_name": agent_handle,
+                "profile": eff_profile_name,
+            }
+        except Exception as exc:
+            try:
+                herdr.workspace_close(ws_id)
+            except Exception:
+                pass
+            spawn_db.update_subtask(
+                sid,
+                status="blocked",
+                herdr_status="exited",
+                pane_id=None,
+                tab_id=None,
+                summary=f"{STALLED_SUMMARY_PREFIX}直修 Agent 启动失败：{exc}",
+            )
+            spawn_db.recompute_task_status(task_id)
+            spawn_db.add_event(
+                "dispatch_error",
+                f"直修 Agent {sid} 启动失败：{exc}",
+                task_id=task_id,
+                subtask_id=sid,
+            )
+            raise
+
+    spawn_info: dict[str, Any] = {
+        "agent_name": agent_handle,
+        "profile": eff_profile_name,
+        "async": bool(async_launch),
+    }
+    if async_launch:
+        def _bg_launch() -> None:
+            try:
+                with FleetDB(cfg.db_path) as bg_db:
+                    _spawn_direct_worker(bg_db)
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg_launch, daemon=True).start()
+    else:
+        spawn_info = _spawn_direct_worker(db)
+
+    fresh_task = db.get_task(task_id) or task
+    return {
+        "task": fresh_task,
+        "task_id": task_id,
+        "subtask_id": sid,
+        "agent": agent,
+        "agent_id": aid,
+        "direct_repair": True,
+        "planner_skipped": True,
+        "qa_skipped": True,
+        **spawn_info,
+    }
+
+
 def delete_task_and_resources(
     cfg: FleetConfig,
     db: FleetDB,
@@ -4856,6 +5112,7 @@ def spawn_followup_agent(
     resolved_doc_path = deliverable_path
     if repo_cfg and repo_cfg.path.exists():
         wt_path = cfg.worktree_root / task_id / sanitize_slug(short_sid, 24)
+        followup_sync = sync_base_branch(repo_cfg.path, repo_cfg.default_base)
         # Prefer task integration branch so all task deliverables exist on disk in the worktree
         integ_check = subprocess.run(
             ["git", "-C", str(repo_cfg.path), "rev-parse", "--verify", "--quiet", integ_branch],
@@ -4863,6 +5120,8 @@ def spawn_followup_agent(
         )
         if integ_check.returncode == 0:
             base_ref = integ_branch
+        elif not git_ref:
+            base_ref = str(followup_sync.get("base_ref") or base_ref)
         create_worktree(
             repo_path=repo_cfg.path,
             worktree_path=wt_path,
@@ -5612,8 +5871,11 @@ def spawn_merge_push_agent(
 
         # Pick cleanest existing starting ref for the isolated staging worktree:
         # prefer <remote>/<target_branch> -> local <target_branch> -> repo.default_base -> HEAD
+        merge_sync = sync_base_branch(repo_cfg.path, t_br, remote=rem)
+        merge_sync_ref = str(merge_sync.get("base_ref") or "")
         start_ref = "HEAD"
         for cand in (
+            merge_sync_ref,
             f"{rem}/{t_br}" if rem else "",
             t_br,
             repo_cfg.default_base,
@@ -6197,6 +6459,9 @@ def _dispatch_ready_unlocked(
     snap = herdr.snapshot()
     live_ws_ids = {w["workspace_id"] for w in (snap.get("workspaces") or []) if w.get("workspace_id")}
 
+    base_sync_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    trivial_sync_statuses = {"up_to_date", "ahead", "no_remote", "no_remote_ref"}
+
     for idx, sub in enumerate(selected):
         # Dynamic admission re-check before spawning each subsequent agent
         if idx > 0:
@@ -6277,11 +6542,24 @@ def _dispatch_ready_unlocked(
                 and other.get("subtask_kind", "task") == "task"
                 for other in all_subtasks
             )
-            base_ref = sub["base_branch"]
+            base_branch = str(sub["base_branch"])
+            sync_key = (repo.name, base_branch)
+            sync_info = base_sync_cache.get(sync_key)
+            if sync_info is None:
+                sync_info = sync_base_branch(repo.path, base_branch)
+                base_sync_cache[sync_key] = sync_info
+                if str(sync_info.get("status")) not in trivial_sync_statuses:
+                    db.add_event(
+                        "base_branch_synced",
+                        f"Synced base {base_branch} ({sync_info.get('status')}) -> {sync_info.get('base_ref')}",
+                        task_id=task["id"],
+                        subtask_id=sub["id"],
+                    )
+            base_ref = str(sync_info.get("base_ref") or base_branch)
             if cfg.auto_merge_integration and (same_repo_deps or has_done_in_repo):
-                base_ref = ensure_integration_branch(repo.path, integration_branch, sub["base_branch"])
+                base_ref = ensure_integration_branch(repo.path, integration_branch, base_ref)
             elif cfg.auto_merge_integration:
-                ensure_integration_branch(repo.path, integration_branch, sub["base_branch"])
+                ensure_integration_branch(repo.path, integration_branch, base_ref)
 
             if pool_mode == "resume_pinned":
                 leased_slot = db.resume_pinned_slot(sub["id"], branch=branch)
