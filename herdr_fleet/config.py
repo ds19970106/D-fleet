@@ -24,6 +24,11 @@ def get_pool_slot_env() -> str:
     return os.environ.get("HERDR_FLEET_POOL_SLOT", "").strip()
 
 
+def get_hmh_bin_env() -> str:
+    """Return optional HMH_BIN override centralized in config.py."""
+    return os.environ.get("HMH_BIN", "").strip()
+
+
 DEFAULT_CONFIG_TOML = """\
 # herdr-fleet configuration
 # 修改模型名称、并发上限或仓库配置后立即生效。

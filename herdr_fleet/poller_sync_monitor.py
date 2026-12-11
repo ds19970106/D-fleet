@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from typing import Any, Callable, Sequence
 
-from .config import FleetConfig
+from .config import FleetConfig, get_hmh_bin_env
 from .db import FleetDB, _parse_utc, utc_now
 from .mounted_agents import MAX_ITEMS_PER_REPORT, register_mounted_display_adapter
 from .pollers import (
@@ -271,15 +271,51 @@ def _command_error_text(result: _CommandResult, doc: Any, fallback: str) -> str:
     return redact_sensitive_text(detail[-1200:])
 
 
-def _resolve_hmh_bin(config: dict[str, Any]) -> str:
+def _is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _resolve_hmh_bin(config: dict[str, Any], cfg: FleetConfig | None = None) -> str:
+    """Resolve the hmh CLI path without ever selecting the hmh_realm binary."""
     configured = str(config.get("hmh_bin") or "").strip()
     if configured:
-        return configured
+        return str(Path(configured).expanduser())
+
+    env_bin = get_hmh_bin_env()
+    if env_bin:
+        return str(Path(env_bin).expanduser())
+
     found = shutil.which("hmh")
     if found:
         return found
-    fallback = Path.home() / "workspace" / "ops-cli" / "target" / "debug" / "hmh"
-    return str(fallback)
+
+    if cfg is not None:
+        repo = cfg.repos.get("hmh_backend_cli") if isinstance(cfg.repos, dict) else None
+        if repo is not None:
+            target_roots: list[Path] = []
+            cargo_target = str(repo.env.get("CARGO_TARGET_DIR") or "").strip()
+            if cargo_target:
+                target_roots.append(Path(cargo_target).expanduser())
+            target_roots.append(Path(repo.path) / "target")
+            for root in target_roots:
+                for build in ("release", "debug"):
+                    candidate = root / build / "hmh"
+                    if _is_executable_file(candidate):
+                        return str(candidate)
+
+    home = Path.home()
+    fallbacks = [
+        home / "hmh_backend_cli" / "target" / "release" / "hmh",
+        home / "hmh_backend_cli" / "target" / "debug" / "hmh",
+        home / "workspace" / "hmh_backend_cli" / "target" / "release" / "hmh",
+        home / "workspace" / "hmh_backend_cli" / "target" / "debug" / "hmh",
+        home / "workspace" / "ops-cli" / "target" / "release" / "hmh",
+        home / "workspace" / "ops-cli" / "target" / "debug" / "hmh",
+    ]
+    for candidate in fallbacks:
+        if _is_executable_file(candidate):
+            return str(candidate)
+    return str(home / "hmh_backend_cli" / "target" / "debug" / "hmh")
 
 
 def _coerce_int(value: Any, default: int = 0) -> int:
@@ -662,9 +698,15 @@ def _within_dedup_window(finding: dict[str, Any], now_dt: datetime, window_sec: 
 def _iter_record_ids(value: Any) -> list[str]:
     out: list[str] = []
     if isinstance(value, dict):
-        rid = value.get("record_id")
-        if isinstance(rid, str) and rid.strip():
-            out.append(rid.strip())
+        for key in ("record_id", "recordId"):
+            rid = value.get(key)
+            if isinstance(rid, str) and rid.strip():
+                out.append(rid.strip())
+        record = value.get("record")
+        if isinstance(record, dict):
+            rid = record.get("id")
+            if isinstance(rid, str) and rid.strip():
+                out.append(rid.strip())
         for child in value.values():
             out.extend(_iter_record_ids(child))
     elif isinstance(value, list):
@@ -678,14 +720,48 @@ def _first_record_id(doc: Any) -> str:
     return ids[0] if ids else ""
 
 
+_RECORD_ECHO_KEYS = frozenset(
+    {"request", "request_body", "params", "query", "filter", "filter_json", "conditions"}
+)
+_MATRIX_RID_KEYS = ("record_id_list", "record_ids", "recordIdList")
+
+
+def _record_dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str).lower()
+
+
 def _record_marker_hit(value: Any, marker: str) -> tuple[bool, str]:
-    """Find a marker only inside actual record objects, never inside request echo data."""
+    """Find a marker only inside actual record rows/objects, never inside request echo data."""
+    marker_key = marker.lower()
     if isinstance(value, dict):
-        rid = value.get("record_id")
-        if isinstance(rid, str) and rid.strip():
-            if marker.lower() in json.dumps(value, ensure_ascii=False).lower():
+        matrix_keys: set[str] = set()
+        rows = value.get("data")
+        rids: Any = None
+        for key in _MATRIX_RID_KEYS:
+            if isinstance(value.get(key), list):
+                rids = value.get(key)
+                break
+        if isinstance(rows, list) and isinstance(rids, list):
+            matrix_keys = {"data", *[k for k in _MATRIX_RID_KEYS if value.get(k) is rids]}
+            if len(rows) == len(rids):
+                for row, rid in zip(rows, rids):
+                    clean_rid = str(rid or "").strip()
+                    if clean_rid and marker_key in _record_dump(row):
+                        return True, clean_rid
+        for key in ("record_id", "recordId"):
+            rid = value.get(key)
+            if not (isinstance(rid, str) and rid.strip()):
+                continue
+            record_fields = {
+                k: v
+                for k, v in value.items()
+                if k not in _RECORD_ECHO_KEYS and k not in matrix_keys
+            }
+            if marker_key in _record_dump(record_fields):
                 return True, rid.strip()
-        for child in value.values():
+        for key, child in value.items():
+            if key in matrix_keys or key in _RECORD_ECHO_KEYS:
+                continue
             hit, found = _record_marker_hit(child, marker)
             if hit:
                 return True, found
@@ -985,13 +1061,12 @@ def handle_game_server_sync_monitor(
     cmd_runner: Callable[..., Any] | None = None,
 ) -> PollerTickResult:
     """Poll hmh for sync errors, deduplicate, and publish new bugs to Feishu Bug List."""
-    _ = cfg
     config = poller.get("config") if isinstance(poller.get("config"), dict) else {}
     cursor = poller.get("cursor") if isinstance(poller.get("cursor"), dict) else {}
     poller_id = str(poller.get("id") or "game-server-sync-monitor")
     runner = cmd_runner or _default_cmd_runner
 
-    hmh_bin = _resolve_hmh_bin(config)
+    hmh_bin = _resolve_hmh_bin(config, cfg)
     hmh_config = str(config.get("hmh_config") or "").strip()
     hmh_credentials = str(config.get("hmh_credentials") or "").strip()
     env = str(config.get("hmh_env") or config.get("env") or "test").strip() or "test"
@@ -1458,8 +1533,10 @@ def build_sync_monitor_display(
 
     action_hint = ""
     if status == "auth_required":
+        configured_bin = str(config.get("hmh_bin") or "").strip()
+        hint_bin = redact_sensitive_text(configured_bin) if configured_bin else "hmh"
         action_hint = (
-            f"登录凭证已过期，请在终端执行 hmh --env {env} auth login "
+            f"登录凭证已过期，请在终端执行 {hint_bin} --env {env} auth login "
             "后点击立即巡检恢复"
         )
 

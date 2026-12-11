@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from typing import Any, Callable
 from unittest.mock import patch
@@ -16,12 +18,16 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from herdr_fleet.config import load_config
+from herdr_fleet.config import RepoConfig, load_config
 from herdr_fleet.db import FleetDB
 from herdr_fleet.pollers import run_poller_once
 from herdr_fleet.poller_sync_monitor import (
     _compute_fingerprint,
+    _iter_record_ids,
+    _record_marker_hit,
+    _resolve_hmh_bin,
     _sanitize_anchor,
+    build_sync_monitor_display,
     handle_game_server_sync_monitor,
 )
 
@@ -795,6 +801,250 @@ class PollerSyncMonitorTests(unittest.TestCase):
         self.assertEqual(findings[0]["state"], "bug_created")
         self.assertEqual(findings[0]["bug_record_id"], "rec_sync_01")
         self.assertEqual(findings[0]["occurrence_count"], 1)
+
+    def _write_exe(self, path: Path, mode: int = 0o755) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        path.chmod(mode)
+        return path
+
+    def test_resolve_hmh_bin_precedence_and_backend_repo_discovery(self) -> None:
+        home = self.tmp_path / "home"
+        home.mkdir()
+        repo_root = self.tmp_path / "repos" / "hmh_backend_cli"
+        cargo_target = self.tmp_path / "cargo-target"
+        cargo_bin = self._write_exe(cargo_target / "release" / "hmh")
+        realm_root = self.tmp_path / "repos" / "hmh_realm"
+        realm_bin = self._write_exe(realm_root / "target" / "debug" / "hmh")
+        cfg = load_config(config_path=self.tmp_path / "cfg.toml", state_dir=self.tmp_path / "state2")
+        cfg.repos = {
+            "hmh_backend_cli": RepoConfig(
+                name="hmh_backend_cli",
+                path=repo_root,
+                env={"CARGO_TARGET_DIR": str(cargo_target)},
+            ),
+            "hmh_realm": RepoConfig(name="hmh_realm", path=realm_root),
+        }
+
+        with patch.dict(os.environ, {"HOME": str(home), "HMH_BIN": ""}, clear=False), patch(
+            "herdr_fleet.poller_sync_monitor.shutil.which", return_value=None
+        ):
+            self.assertEqual(
+                _resolve_hmh_bin({"hmh_bin": "~/explicit/hmh"}, cfg),
+                str(home / "explicit" / "hmh"),
+            )
+            self.assertEqual(
+                _resolve_hmh_bin({"hmh_bin": "~/explicit/hmh"}),
+                str(home / "explicit" / "hmh"),
+            )
+            with patch.dict(os.environ, {"HMH_BIN": "~/env/hmh"}, clear=False):
+                self.assertEqual(_resolve_hmh_bin({}, cfg), str(home / "env" / "hmh"))
+            with patch(
+                "herdr_fleet.poller_sync_monitor.shutil.which", return_value="/opt/bin/hmh"
+            ):
+                self.assertEqual(_resolve_hmh_bin({}, cfg), "/opt/bin/hmh")
+            self.assertEqual(_resolve_hmh_bin({}, cfg), str(cargo_bin))
+            self.assertNotEqual(_resolve_hmh_bin({}, cfg), str(realm_bin))
+
+    def test_handler_passes_cfg_so_unconfigured_hmh_uses_backend_repo(self) -> None:
+        home = self.tmp_path / "home"
+        home.mkdir()
+        cargo_target = self.tmp_path / "cargo-target"
+        cargo_bin = self._write_exe(cargo_target / "debug" / "hmh")
+        self.cfg.repos = {
+            "hmh_backend_cli": RepoConfig(
+                name="hmh_backend_cli",
+                path=self.tmp_path / "repos" / "hmh_backend_cli",
+                env={"CARGO_TARGET_DIR": str(cargo_target)},
+            )
+        }
+
+        def responder(argv: list[str]):
+            if "realm" in argv and "errors" in argv:
+                return self._errors_payload(seq=12)
+            if _has(argv, "record-upsert"):
+                return self._upsert_payload()
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = CommandStub(responder)
+        with patch.dict(os.environ, {"HOME": str(home), "HMH_BIN": ""}, clear=False), patch(
+            "herdr_fleet.poller_sync_monitor.shutil.which", return_value=None
+        ):
+            self._poller(hmh_bin="", remote_dedup=False)
+            result = self._call(runner)
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(runner.calls[0][0], str(cargo_bin))
+
+    def test_resolve_hmh_bin_skips_non_executable_and_hmh_realm(self) -> None:
+        home = self.tmp_path / "home"
+        home.mkdir()
+        backend_root = self.tmp_path / "repos" / "hmh_backend_cli"
+        self._write_exe(backend_root / "target" / "release" / "hmh", 0o644)
+        debug_bin = self._write_exe(backend_root / "target" / "debug" / "hmh")
+        realm_root = self.tmp_path / "repos" / "hmh_realm"
+        realm_bin = self._write_exe(realm_root / "target" / "debug" / "hmh")
+        cfg = load_config(config_path=self.tmp_path / "cfg.toml", state_dir=self.tmp_path / "state2")
+        cfg.repos = {
+            "hmh_backend_cli": RepoConfig(name="hmh_backend_cli", path=backend_root),
+            "hmh_realm": RepoConfig(name="hmh_realm", path=realm_root),
+        }
+
+        with patch.dict(os.environ, {"HOME": str(home), "HMH_BIN": ""}, clear=False), patch(
+            "herdr_fleet.poller_sync_monitor.shutil.which", return_value=None
+        ):
+            self.assertEqual(_resolve_hmh_bin({}, cfg), str(debug_bin))
+            self.assertNotEqual(_resolve_hmh_bin({}, cfg), str(realm_bin))
+
+            empty_home = self.tmp_path / "empty-home"
+            empty_home.mkdir()
+            empty_cfg = load_config(
+                config_path=self.tmp_path / "empty.toml",
+                state_dir=self.tmp_path / "empty-state",
+            )
+            with patch.dict(os.environ, {"HOME": str(empty_home)}, clear=False):
+                resolved = _resolve_hmh_bin({}, empty_cfg)
+            self.assertEqual(
+                resolved, str(empty_home / "hmh_backend_cli" / "target" / "debug" / "hmh")
+            )
+            self.assertFalse(Path(resolved).exists())
+
+    def test_matrix_record_list_dedup_backfills_record_id(self) -> None:
+        def responder(argv: list[str]):
+            if "realm" in argv and "errors" in argv:
+                return self._errors_payload(seq=12)
+            if _has(argv, "record-list"):
+                filter_json = argv[argv.index("--filter-json") + 1]
+                marker = re.search(r"\[sync-bug-fp:[0-9a-f]+\]", filter_json)
+                assert marker is not None
+                return {
+                    "ok": True,
+                    "data": {
+                        "fields": ["描述", "状态"],
+                        "data": [
+                            ["无关记录", "待修复"],
+                            [f"{marker.group(0).upper()} 同步异常", "待修复"],
+                        ],
+                        "record_id_list": ["rec_a", "rec_b"],
+                    },
+                }
+            raise AssertionError("record-upsert must not be called when matrix marker hits")
+
+        runner = CommandStub(responder)
+        self._poller(source="realm_errors", remote_dedup=True)
+        result = self._call(runner)
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.actions_taken, 0)
+        self.assertEqual(result.details["remote_deduped"], 1)
+        self.assertEqual(result.findings[0].bug_record_id, "rec_b")
+        self.assertEqual(runner.count("record-upsert"), 0)
+
+    def test_matrix_record_list_miss_creates_bug_with_nested_record_id(self) -> None:
+        def responder(argv: list[str]):
+            if "realm" in argv and "errors" in argv:
+                return self._errors_payload(seq=12)
+            if _has(argv, "record-list"):
+                return {
+                    "ok": True,
+                    "data": {
+                        "fields": ["描述"],
+                        "data": [["无关记录"]],
+                        "recordIdList": ["rec_a"],
+                    },
+                }
+            if _has(argv, "record-upsert"):
+                return {"ok": True, "data": {"record": {"id": "rec_new"}}}
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = CommandStub(responder)
+        self._poller(source="realm_errors", remote_dedup=True)
+        result = self._call(runner)
+
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.actions_taken, 1)
+        self.assertEqual(result.findings[0].bug_record_id, "rec_new")
+        self.assertEqual(runner.count("record-upsert"), 1)
+        self.assertEqual(_iter_record_ids({"recordId": "rec_camel"}), ["rec_camel"])
+        self.assertEqual(_iter_record_ids({"record": {"id": "rec_nested"}}), ["rec_nested"])
+
+    def test_record_marker_hit_ignores_request_echo(self) -> None:
+        marker = "[sync-bug-fp:abcdef0123456789]"
+        doc = {
+            "ok": True,
+            "request": {"filter": {"conditions": [["描述", "intersects", marker]]}},
+            "data": {
+                "fields": ["描述"],
+                "data": [["其他记录"]],
+                "record_id_list": ["rec_1"],
+            },
+        }
+        self.assertEqual(_record_marker_hit(doc, marker), (False, ""))
+
+    def test_record_marker_hit_ignores_mismatched_matrix_and_finds_legacy_object(self) -> None:
+        marker = "[sync-bug-fp:abcdef0123456789]"
+        doc = {
+            "data": {
+                "data": [[f"{marker} 同步异常"]],
+                "record_id_list": ["rec_1", "rec_2"],
+            },
+            "items": [{"record_id": "rec_legacy", "fields": {"描述": marker}}],
+        }
+        self.assertEqual(_record_marker_hit(doc, marker), (True, "rec_legacy"))
+
+    def test_auth_required_action_hint_uses_redacted_configured_bin(self) -> None:
+        display = build_sync_monitor_display(
+            {
+                "status": "auth_required",
+                "config": {"hmh_bin": "/tmp/token=s3cr3t/hmh", "hmh_env": "test"},
+                "last_error": "登录已过期",
+            },
+            {},
+            [],
+        )
+        hint = display["action_hint"]
+        self.assertNotIn("s3cr3t", hint)
+        self.assertIn("/tmp/token=[REDACTED]", hint)
+        self.assertIn("--env test auth login", hint)
+
+        default_display = build_sync_monitor_display(
+            {"status": "auth_required", "config": {"hmh_env": "test"}}, {}, []
+        )
+        self.assertIn("hmh --env test auth login", default_display["action_hint"])
+
+    def test_full_matrix_and_batch_dedup_stay_fast(self) -> None:
+        rows = [[f"r{i}c{j}" for j in range(10)] for i in range(200)]
+        record_ids = [f"rec_{i:03d}" for i in range(200)]
+        events = [self._error_event(seq=i + 1, fingerprint="fixed-fp") for i in range(20)]
+
+        def responder(argv: list[str]):
+            if "realm" in argv and "errors" in argv:
+                return self._errors_payload_events(events)
+            if _has(argv, "record-list"):
+                return {
+                    "ok": True,
+                    "data": {
+                        "fields": [f"f{j}" for j in range(10)],
+                        "data": rows,
+                        "record_id_list": record_ids,
+                    },
+                }
+            if _has(argv, "record-upsert"):
+                return self._upsert_payload()
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = CommandStub(responder)
+        self._poller(source="realm_errors", remote_dedup=True)
+        started = time.perf_counter()
+        with patch("herdr_fleet.poller_sync_monitor._default_cmd_runner", runner):
+            result = run_poller_once(self.cfg, self.db, "sync-mon")
+        elapsed = time.perf_counter() - started
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["new_findings"], 1)
+        self.assertEqual(runner.count("record-list"), 1)
+        self.assertEqual(runner.count("record-upsert"), 1)
+        self.assertLess(elapsed, 0.5)
 
 
 if __name__ == "__main__":
