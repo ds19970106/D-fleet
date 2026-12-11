@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import parse_qs, urlsplit
 
 from .config import FleetConfig
 from .db import FleetDB
@@ -145,6 +146,7 @@ def _effective_config(poller: dict[str, Any]) -> dict[str, Any]:
     cfg["lark_as"] = str(cfg.get("lark_as") or "user").strip() or "user"
     for key in (
         "buglist_base_token",
+        "buglist_url",
         "buglist_table_id",
         "buglist_view_id",
         "owner_open_id",
@@ -156,6 +158,7 @@ def _effective_config(poller: dict[str, Any]) -> dict[str, Any]:
         "feishu_agent_db_glob",
     ):
         cfg[key] = str(cfg.get(key) or "").strip()
+    _apply_buglist_url(cfg)
     cfg["fleet_repo"] = cfg["fleet_repo"] or "CROSS"
     cfg["fleet_priority"] = cfg["fleet_priority"] or "P1"
     cfg["fleet_target_branch"] = cfg["fleet_target_branch"] or "main"
@@ -167,6 +170,60 @@ def _effective_config(poller: dict[str, Any]) -> dict[str, Any]:
     cfg["auto_claim_sync_bugs"] = _as_bool(cfg.get("auto_claim_sync_bugs"), True)
     cfg["auto_merge_push"] = _as_bool(cfg.get("auto_merge_push"), False)
     return cfg
+
+
+def _looks_like_buglist_url(text: str) -> bool:
+    lowered = str(text or "").strip().lower()
+    if not lowered:
+        return False
+    if lowered.startswith(("http://", "https://")):
+        return True
+    return "/base/" in lowered or "/wiki/" in lowered
+
+
+def _parse_buglist_url(url: str) -> dict[str, str]:
+    """Extract base/wiki token plus table/view query params from a Feishu Bitable URL."""
+    parsed = {"base_token": "", "wiki_node_token": "", "table_id": "", "view_id": ""}
+    text = str(url or "").strip()
+    if not text:
+        return parsed
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        split = urlsplit(text)
+    except ValueError:
+        return parsed
+    if split.scheme.lower() not in ("http", "https") or not split.netloc:
+        return parsed
+    segments = [seg for seg in split.path.split("/") if seg]
+    for idx, segment in enumerate(segments[:-1]):
+        kind = segment.lower()
+        token = segments[idx + 1]
+        if kind == "base" and not parsed["base_token"]:
+            parsed["base_token"] = token
+        elif kind == "wiki" and not parsed["wiki_node_token"]:
+            parsed["wiki_node_token"] = token
+    query = parse_qs(split.query)
+    parsed["table_id"] = str((query.get("table") or [""])[0]).strip()
+    parsed["view_id"] = str((query.get("view") or [""])[0]).strip()
+    return parsed
+
+
+def _apply_buglist_url(cfg: dict[str, Any]) -> None:
+    """Fill missing Bitable config from ``buglist_url`` (or a URL mis-filed as base token)."""
+    raw_base = str(cfg.get("buglist_base_token") or "").strip()
+    raw_url = str(cfg.get("buglist_url") or "").strip()
+    url_text = raw_url or (raw_base if _looks_like_buglist_url(raw_base) else "")
+    parsed = _parse_buglist_url(url_text)
+    if raw_base and _looks_like_buglist_url(raw_base):
+        cfg["buglist_base_token"] = parsed["base_token"]
+    if parsed["base_token"] and not cfg.get("buglist_base_token"):
+        cfg["buglist_base_token"] = parsed["base_token"]
+    cfg["_wiki_node_token"] = parsed["wiki_node_token"]
+    if parsed["table_id"] and not cfg.get("buglist_table_id"):
+        cfg["buglist_table_id"] = parsed["table_id"]
+    if parsed["view_id"] and not cfg.get("buglist_view_id"):
+        cfg["buglist_view_id"] = parsed["view_id"]
 
 
 def _cell_text(value: Any) -> str:
@@ -418,6 +475,82 @@ def _base_flags(config: dict[str, Any]) -> list[str]:
         "--format",
         "json",
     ]
+
+
+def _resolve_wiki_base_token(
+    config: dict[str, Any],
+    poller: dict[str, Any],
+    cmd_runner: Callable[..., Any],
+) -> tuple[str, dict[str, Any] | None, PollerTickResult | None]:
+    """Resolve a Feishu Wiki node token into an underlying Bitable app token.
+
+    Returns ``(base_token, new_cursor, failure_result)``. A cached node never
+    triggers a CLI call; failures carry a ready-to-return PollerTickResult and
+    never advance the cursor.
+    """
+    node_token = str(config.get("_wiki_node_token") or "").strip()
+    if not node_token:
+        return "", None, None
+
+    current_cursor = poller.get("cursor") if isinstance(poller.get("cursor"), dict) else {}
+    cache = current_cursor.get("wiki_base_tokens")
+    cache = dict(cache) if isinstance(cache, dict) else {}
+    cached = str(cache.get(node_token) or "").strip()
+    if cached:
+        return cached, None, None
+
+    argv = [
+        config["lark_cli_bin"],
+        "wiki",
+        "spaces",
+        "get_node",
+        "--params",
+        json.dumps({"token": node_token}, ensure_ascii=False),
+        "--as",
+        config["lark_as"],
+    ]
+    try:
+        payload = _run_lark_cli(cmd_runner, argv, timeout=60)
+    except LarkCliError as exc:
+        status = "auth_required" if exc.auth else "error"
+        prefix = "Wiki 节点解析鉴权失败" if exc.auth else "Wiki 节点解析失败"
+        return "", None, PollerTickResult(
+            status=status,
+            summary=redact_sensitive_text(f"{prefix}: {str(exc)[:160]}"),
+            error=redact_sensitive_text(str(exc)),
+            details={"phase": "wiki-get-node", "auth": exc.auth, "node_token": node_token},
+        )
+
+    data = _extract_data(payload)
+    node = data.get("node") if isinstance(data, dict) else None
+    if not isinstance(node, dict):
+        return "", None, PollerTickResult(
+            status="error",
+            summary=f"Wiki 节点 {node_token} 返回缺少 node",
+            error=f"wiki spaces get_node 返回缺少 node 字段: {node_token}",
+            details={"phase": "wiki-get-node", "node_token": node_token},
+        )
+    obj_type = str(node.get("obj_type") or "").strip()
+    obj_token = str(node.get("obj_token") or "").strip()
+    if obj_type != "bitable":
+        return "", None, PollerTickResult(
+            status="error",
+            summary=f"Wiki 节点 {node_token} 不是 Bitable（obj_type={obj_type or 'unknown'}）",
+            error=f"wiki 节点 {node_token} 的 obj_type 为 {obj_type or 'unknown'}，必须是 bitable",
+            details={"phase": "wiki-get-node", "node_token": node_token, "obj_type": obj_type},
+        )
+    if not obj_token:
+        return "", None, PollerTickResult(
+            status="error",
+            summary=f"Wiki 节点 {node_token} 缺少 obj_token",
+            error=f"wiki 节点 {node_token} 为 bitable 但缺少 obj_token",
+            details={"phase": "wiki-get-node", "node_token": node_token, "obj_type": obj_type},
+        )
+
+    cache[node_token] = obj_token
+    new_cursor = dict(current_cursor)
+    new_cursor["wiki_base_tokens"] = cache
+    return obj_token, new_cursor, None
 
 
 def _record_list_argv(config: dict[str, Any], *, offset: int) -> list[str]:
@@ -825,18 +958,28 @@ def _handle_native(
     submit_fn: Callable[..., dict[str, Any]],
     merge_push_fn: Callable[..., dict[str, Any]],
 ) -> PollerTickResult:
-    missing = [
-        name
-        for name in ("buglist_base_token", "buglist_table_id", "owner_open_id")
-        if not config.get(name)
-    ]
+    missing: list[str] = []
+    if not config.get("buglist_base_token") and not config.get("_wiki_node_token"):
+        missing.append("buglist_base_token")
+    if not config.get("buglist_table_id"):
+        missing.append("buglist_table_id")
+    if not config.get("owner_open_id"):
+        missing.append("owner_open_id")
     if missing:
         return PollerTickResult(
             status="error",
-            summary=f"配置缺失: {', '.join(missing)}",
+            summary=f"缺少必填配置: {', '.join(missing)}",
             error=f"feishu_buglist_watcher 缺少必填配置: {', '.join(missing)}",
             details={"missing_config": missing},
         )
+
+    new_cursor: dict[str, Any] | None = None
+    if not config.get("buglist_base_token"):
+        base_token, cursor_update, failure = _resolve_wiki_base_token(config, poller, cmd_runner)
+        if failure is not None:
+            return failure
+        config["buglist_base_token"] = base_token
+        new_cursor = cursor_update
 
     poller_id = str(poller.get("id") or "").strip().lower()
     owner_open_id = config["owner_open_id"]
@@ -1085,6 +1228,7 @@ def _handle_native(
         items_matched=items_matched,
         actions_taken=actions,
         findings=findings,
+        new_cursor=new_cursor,
         details={
             "mode": MODE_NATIVE,
             "pages": pages,
@@ -1575,6 +1719,12 @@ def build_buglist_watcher_display(
     action_hint = ""
     if status == "auth_required":
         action_hint = "飞书 CLI 授权已过期，请在终端执行 lark-cli auth login 后点击立即巡检恢复"
+    elif status == "error" and "缺少必填配置" in last_error:
+        action_hint = (
+            "请在终端执行 herdr-fleet poller add feishu-buglist-watcher 或在面板补齐配置："
+            "buglist_base_token 或 buglist_url（Bug List Bitable/Wiki 链接）、"
+            "buglist_table_id、owner_open_id"
+        )
 
     metrics = [
         {"key": "mode", "label": "工作模式", "value": mode, "tone": "info"},
