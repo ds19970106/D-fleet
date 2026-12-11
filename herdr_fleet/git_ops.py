@@ -147,6 +147,312 @@ def create_worktree(
     return worktree_path
 
 
+_BASE_SYNC_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_BASE_SYNC_CACHE_LOCK = threading.Lock()
+_BASE_SYNC_TTL_SEC = 60.0
+
+
+def _run_git_capture(
+    repo_path: Path,
+    args: list[str],
+    *,
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo_path), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=env,
+    )
+
+
+def _base_sync_cache_get(key: tuple[str, str, str], *, force: bool) -> dict[str, Any] | None:
+    if force:
+        return None
+    now = time.monotonic()
+    with _BASE_SYNC_CACHE_LOCK:
+        cached = _BASE_SYNC_CACHE.get(key)
+        if cached is None:
+            return None
+        ts, payload = cached
+        if now - ts >= _BASE_SYNC_TTL_SEC:
+            _BASE_SYNC_CACHE.pop(key, None)
+            return None
+        return dict(payload)
+
+
+def _base_sync_cache_put(key: tuple[str, str, str], payload: dict[str, Any]) -> None:
+    with _BASE_SYNC_CACHE_LOCK:
+        _BASE_SYNC_CACHE[key] = (time.monotonic(), dict(payload))
+
+
+def _list_remotes(repo_path: Path) -> list[str]:
+    proc = _run_git_capture(repo_path, ["remote"])
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _worktree_branch_map(repo_path: Path) -> dict[str, str]:
+    """Map resolved worktree path -> checked out branch ref (empty for detached)."""
+    proc = _run_git_capture(repo_path, ["worktree", "list", "--porcelain"])
+    if proc.returncode != 0:
+        return {}
+    mapping: dict[str, str] = {}
+    for block in proc.stdout.split("\n\n"):
+        wt_path = ""
+        branch_ref = ""
+        for line in block.strip().splitlines():
+            if line.startswith("worktree "):
+                wt_path = line[len("worktree "):].strip()
+            elif line.startswith("branch "):
+                branch_ref = line[len("branch "):].strip()
+        if not wt_path:
+            continue
+        try:
+            resolved = str(Path(wt_path).resolve())
+        except OSError:
+            resolved = wt_path
+        mapping[resolved] = branch_ref
+    return mapping
+
+
+def _cached_or_compute_base_sync(
+    repo_path: Path,
+    base_branch: str,
+    *,
+    remote: str,
+    fetch_timeout: float,
+    force: bool,
+) -> dict[str, Any]:
+    resolved_repo = str(repo_path.resolve())
+    key = (resolved_repo, base_branch, remote)
+    cached = _base_sync_cache_get(key, force=force)
+    if cached is not None:
+        return cached
+
+    remotes = _list_remotes(repo_path)
+    effective_remote = remote
+    if not effective_remote:
+        if "origin" in remotes:
+            effective_remote = "origin"
+        elif remotes:
+            effective_remote = remotes[0]
+        else:
+            result: dict[str, Any] = {
+                "status": "no_remote",
+                "base_ref": base_branch,
+                "behind": 0,
+                "ahead": 0,
+                "remote": "",
+            }
+            _base_sync_cache_put(key, result)
+            return result
+
+    # Cache key uses the caller-supplied remote so empty-remote calls share one fetch;
+    # refresh the key with the resolved remote for subsequent lookups.
+    effective_key = (resolved_repo, base_branch, effective_remote)
+    if effective_key != key:
+        cached = _base_sync_cache_get(effective_key, force=force)
+        if cached is not None:
+            _base_sync_cache_put(key, cached)
+            return cached
+
+    refspec = f"+refs/heads/{base_branch}:refs/remotes/{effective_remote}/{base_branch}"
+    fetch_env = dict(os.environ)
+    fetch_env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        fetch_proc = _run_git_capture(
+            repo_path,
+            ["fetch", effective_remote, refspec],
+            timeout=fetch_timeout,
+            env=fetch_env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitOpsError(
+            f"git fetch timed out after {fetch_timeout:.1f}s for {effective_remote}/{base_branch}"
+        ) from exc
+    if fetch_proc.returncode != 0:
+        detail = (fetch_proc.stderr or fetch_proc.stdout or "").strip()
+        lowered = detail.lower()
+        if "couldn't find remote ref" in lowered or "could not find remote ref" in lowered:
+            result = {
+                "status": "no_remote_ref",
+                "base_ref": base_branch,
+                "behind": 0,
+                "ahead": 0,
+                "remote": effective_remote,
+            }
+            _base_sync_cache_put(key, result)
+            _base_sync_cache_put(effective_key, result)
+            return result
+        raise GitOpsError(
+            f"git fetch failed for {effective_remote}/{base_branch}: {detail or 'unknown error'}"
+        )
+
+    remote_ref = f"refs/remotes/{effective_remote}/{base_branch}"
+    remote_sha_proc = _run_git_capture(repo_path, ["rev-parse", "--verify", "--quiet", remote_ref])
+    if remote_sha_proc.returncode != 0:
+        result = {
+            "status": "no_remote_ref",
+            "base_ref": base_branch,
+            "behind": 0,
+            "ahead": 0,
+            "remote": effective_remote,
+        }
+        _base_sync_cache_put(key, result)
+        _base_sync_cache_put(effective_key, result)
+        return result
+    remote_sha = remote_sha_proc.stdout.strip()
+
+    local_ref = f"refs/heads/{base_branch}"
+    local_sha_proc = _run_git_capture(repo_path, ["rev-parse", "--verify", "--quiet", local_ref])
+    if local_sha_proc.returncode != 0:
+        result = {
+            "status": "remote_only",
+            "base_ref": f"{effective_remote}/{base_branch}",
+            "behind": 0,
+            "ahead": 0,
+            "remote": effective_remote,
+            "remote_sha": remote_sha,
+        }
+        _base_sync_cache_put(key, result)
+        _base_sync_cache_put(effective_key, result)
+        return result
+    local_sha = local_sha_proc.stdout.strip()
+
+    if local_sha == remote_sha:
+        result = {
+            "status": "up_to_date",
+            "base_ref": base_branch,
+            "behind": 0,
+            "ahead": 0,
+            "remote": effective_remote,
+            "local_sha": local_sha,
+            "remote_sha": remote_sha,
+        }
+        _base_sync_cache_put(key, result)
+        _base_sync_cache_put(effective_key, result)
+        return result
+
+    count_proc = _run_git_capture(
+        repo_path,
+        ["rev-list", "--left-right", "--count", f"{local_ref}...{remote_ref}"],
+    )
+    if count_proc.returncode != 0:
+        raise GitOpsError(
+            f"git rev-list failed for {base_branch}...{effective_remote}/{base_branch}: "
+            f"{(count_proc.stderr or '').strip()}"
+        )
+    try:
+        ahead, behind = (int(part) for part in count_proc.stdout.strip().split())
+    except (TypeError, ValueError) as exc:
+        raise GitOpsError(
+            f"unexpected git rev-list output for {base_branch}: {count_proc.stdout.strip()!r}"
+        ) from exc
+
+    if behind == 0:
+        result = {
+            "status": "ahead",
+            "base_ref": base_branch,
+            "behind": 0,
+            "ahead": ahead,
+            "remote": effective_remote,
+            "local_sha": local_sha,
+            "remote_sha": remote_sha,
+        }
+        _base_sync_cache_put(key, result)
+        _base_sync_cache_put(effective_key, result)
+        return result
+
+    if ahead > 0:
+        raise GitOpsError(
+            f"base branch '{base_branch}' has diverged from {effective_remote}/{base_branch} "
+            f"(ahead={ahead}, behind={behind}); manual rebase/merge required before dispatch"
+        )
+
+    wt_branches = _worktree_branch_map(repo_path)
+    base_full_ref = f"refs/heads/{base_branch}"
+    checked_out_elsewhere = any(ref == base_full_ref for ref in wt_branches.values())
+    current_branch_ref = wt_branches.get(resolved_repo, "")
+    checked_out_here = current_branch_ref == base_full_ref
+
+    if checked_out_here:
+        status_proc = _run_git_capture(
+            repo_path, ["status", "--porcelain", "--untracked-files=no"]
+        )
+        if status_proc.returncode == 0 and not status_proc.stdout.strip():
+            ff_proc = _run_git_capture(repo_path, ["merge", "--ff-only", remote_ref])
+            if ff_proc.returncode == 0:
+                result = {
+                    "status": "fast_forwarded",
+                    "base_ref": base_branch,
+                    "behind": behind,
+                    "ahead": 0,
+                    "remote": effective_remote,
+                    "local_sha": remote_sha,
+                    "remote_sha": remote_sha,
+                }
+                _base_sync_cache_put(key, result)
+                _base_sync_cache_put(effective_key, result)
+                return result
+
+    if not checked_out_elsewhere:
+        update_proc = _run_git_capture(
+            repo_path, ["update-ref", local_ref, remote_sha, local_sha]
+        )
+        if update_proc.returncode == 0:
+            result = {
+                "status": "fast_forwarded",
+                "base_ref": base_branch,
+                "behind": behind,
+                "ahead": 0,
+                "remote": effective_remote,
+                "local_sha": remote_sha,
+                "remote_sha": remote_sha,
+            }
+            _base_sync_cache_put(key, result)
+            _base_sync_cache_put(effective_key, result)
+            return result
+
+    result = {
+        "status": "remote_ahead_used",
+        "base_ref": f"{effective_remote}/{base_branch}",
+        "behind": behind,
+        "ahead": 0,
+        "remote": effective_remote,
+        "local_sha": local_sha,
+        "remote_sha": remote_sha,
+    }
+    _base_sync_cache_put(key, result)
+    _base_sync_cache_put(effective_key, result)
+    return result
+
+
+def sync_base_branch(
+    repo_path: Path,
+    base_branch: str,
+    *,
+    remote: str = "",
+    fetch_timeout: float = 45.0,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Fetch a base branch and guarantee it is not behind its remote tracking branch.
+
+    Returns a dict with at least ``status``, ``base_ref``, ``behind`` and ``ahead``.
+    Calls are cached for 60 seconds per (repo, base, remote) unless ``force=True``.
+    """
+    return _cached_or_compute_base_sync(
+        repo_path,
+        base_branch,
+        remote=remote,
+        fetch_timeout=fetch_timeout,
+        force=force,
+    )
+
+
 def _validate_safe_relpath(rel: str, root: Path | None = None) -> Path:
     """Validate that `rel` is a safe relative path without traversal, absolute root, or root escape."""
     raw = str(rel or "").strip()
