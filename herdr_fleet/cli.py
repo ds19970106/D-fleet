@@ -80,6 +80,7 @@ from .orchestrator import (
 )
 from .resources import probe_host_resources
 from .poller_registry import (
+    build_poller_detail_payload,
     build_pollers_api_payload,
     ensure_builtin_pollers_registered,
     get_poller_contract,
@@ -574,6 +575,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_poller_runs.add_argument("id", help="Poller ID")
     p_poller_runs.add_argument("--limit", type=int, default=30, help="Max rows (default 30)")
 
+    p_poller_detail = poller_sub.add_parser("detail", help="Show one poller with recent runs and findings")
+    p_poller_detail.add_argument("id", help="Poller ID")
+    p_poller_detail.add_argument("--runs-limit", type=int, default=30, help="Max recent runs (default 30)")
+    p_poller_detail.add_argument("--findings-limit", type=int, default=50, help="Max recent findings (default 50)")
+    p_poller_detail.add_argument("--json", action="store_true", help="Output structured JSON")
+
     p_poller_hb = poller_sub.add_parser("heartbeat", help="Ingest a heartbeat from an external polling process")
     p_poller_hb.add_argument("id", help="Poller ID")
     p_poller_hb.add_argument("--status", default="ok", help="ok|error|auth_required (default ok)")
@@ -722,6 +729,56 @@ def _handle_poller_command(cfg, db: FleetDB, args: argparse.Namespace) -> int:
                         f"  {p['id']:<30} {p['kind']:<26} {p['status']:<13} "
                         f"{p['interval_sec']:>7}s {p['run_count']:>5} {p['counts']['total_findings']:>8}  {p['name']}"
                     )
+        return 0
+
+    if action == "detail":
+        payload = build_poller_detail_payload(
+            db,
+            args.id,
+            runs_limit=max(1, int(args.runs_limit)),
+            findings_limit=max(1, int(args.findings_limit)),
+        )
+        if payload is None:
+            raise SystemExit(f"Poller not found: {normalize_poller_id(args.id)}")
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        poller = payload["poller"]
+        counts = poller["counts"]
+        print(f"Poller: {poller['id']}")
+        print(f"  name:         {poller['name']}")
+        print(f"  kind:         {poller['kind']}")
+        print(f"  status:       {poller['status']}")
+        print(f"  enabled:      {'yes' if poller['enabled'] else 'no'}")
+        print(f"  interval:     {poller['interval_sec']}s")
+        print(f"  last_run:     {poller['last_run_at'] or '-'}")
+        print(f"  last_summary: {poller['last_summary'] or '-'}")
+        print(f"  last_error:   {poller['last_error'] or '-'}")
+        print(f"  config:       {json.dumps(poller['config'], ensure_ascii=False, sort_keys=True)}")
+        print(
+            f"  counts:       total_findings={counts['total_findings']} "
+            f"bugs_created={counts['bug_created']} fixing={counts['fixing']} fixed={counts['fixed']}"
+        )
+        runs = payload["runs"]
+        print(f"  runs ({len(runs)}):")
+        if not runs:
+            print("    (none)")
+        for run in runs:
+            print(
+                f"    #{run['id']} {run['started_at']} status={run['status']} "
+                f"duration_ms={run['duration_ms']} scanned={run['items_scanned']} "
+                f"matched={run['items_matched']} summary={run['summary']} error={run['error']}"
+            )
+        findings = payload["findings"]
+        print(f"  findings ({len(findings)}):")
+        if not findings:
+            print("    (none)")
+        for finding in findings:
+            print(
+                f"    #{finding['id']} state={finding['state']} last_seen={finding['last_seen_at']} "
+                f"occurrences={finding['occurrence_count']} error_code={finding['error_code']} "
+                f"title={finding['title']}"
+            )
         return 0
 
     if action == "delete":
