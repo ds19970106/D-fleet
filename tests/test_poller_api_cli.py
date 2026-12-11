@@ -22,11 +22,16 @@ from herdr_fleet.config import load_config
 from herdr_fleet.dashboard import format_status_table, view_to_json
 from herdr_fleet.db import FleetDB
 from herdr_fleet.herdr_client import HerdrClient
-from herdr_fleet.poller_registry import build_pollers_api_payload, ensure_builtin_pollers_registered
+from herdr_fleet.poller_registry import (
+    build_poller_detail_payload,
+    build_pollers_api_payload,
+    ensure_builtin_pollers_registered,
+)
 from herdr_fleet.pollers import (
     PollerFindingDraft,
     PollerTickResult,
     get_poller_handler,
+    record_poller_heartbeat,
     register_poller_handler,
     run_due_pollers,
     run_poller_once,
@@ -516,6 +521,363 @@ class PollerCliAndDashboardTests(PollerApiTestBase):
             timeout=60,
             env=env,
         )
+
+    def test_tc_s2_01_cli_json_matches_http_detail(self) -> None:
+        port = self._start_server()
+        self._post(port, "/api/poller/save", self._save_external_observer("poller-a", name="Poller A"))
+        self._post(port, "/api/poller/save", self._save_external_observer("poller-b", name="Poller B"))
+        self._post(
+            port,
+            "/api/poller/heartbeat",
+            {
+                "id": "poller-a",
+                "status": "ok",
+                "summary": "A run one",
+                "findings": [
+                    {
+                        "fingerprint": "a-fp-1",
+                        "title": "A first finding",
+                        "anchor": {"game_id": "a-game", "line_index": 3},
+                    }
+                ],
+            },
+        )
+        self._post(
+            port,
+            "/api/poller/heartbeat",
+            {
+                "id": "poller-a",
+                "status": "error",
+                "summary": "A run two",
+                "error": "A run two failed",
+                "findings": [
+                    {
+                        "fingerprint": "a-fp-2",
+                        "title": "A second finding",
+                        "anchor": {"game_id": "a-game", "line_index": 9},
+                    }
+                ],
+            },
+        )
+        self._post(
+            port,
+            "/api/poller/heartbeat",
+            {
+                "id": "poller-b",
+                "status": "ok",
+                "summary": "B run one",
+                "findings": [
+                    {
+                        "fingerprint": "b-fp-1",
+                        "title": "B first finding",
+                        "anchor": {"game_id": "b-game", "line_index": 1},
+                    }
+                ],
+            },
+        )
+
+        cli = self._cli("poller", "detail", "poller-a", "--json")
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        cli_payload = json.loads(cli.stdout)
+        _, http_payload = self._get(port, "/api/poller/detail?id=poller-a")
+
+        self.assertEqual(set(cli_payload), {"ok", "poller", "runs", "findings"})
+        self.assertTrue(cli_payload["ok"])
+        self.assertEqual(cli_payload, http_payload)
+        self.assertEqual({f["fingerprint"] for f in cli_payload["findings"]}, {"a-fp-1", "a-fp-2"})
+        anchors = {f["fingerprint"]: f["anchor"] for f in cli_payload["findings"]}
+        self.assertEqual(anchors["a-fp-1"], {"game_id": "a-game", "line_index": 3})
+        self.assertEqual(anchors["a-fp-2"], {"game_id": "a-game", "line_index": 9})
+        summaries = {run["summary"] for run in cli_payload["runs"]}
+        self.assertEqual(summaries, {"A run one", "A run two"})
+        serialized = json.dumps(cli_payload, ensure_ascii=False)
+        self.assertNotIn("b-fp-1", serialized)
+        self.assertNotIn("b-game", serialized)
+
+    def test_tc_s2_02_text_detail_surfaces_failure(self) -> None:
+        port = self._start_server()
+        self._post(
+            port,
+            "/api/poller/save",
+            self._save_external_observer("detail-text", name="Detail Text Watcher", interval_sec=45),
+        )
+        self._post(
+            port,
+            "/api/poller/heartbeat",
+            {
+                "id": "detail-text",
+                "status": "ok",
+                "summary": "first probe",
+                "findings": [
+                    {
+                        "fingerprint": "fp-text-1",
+                        "error_code": "TEXT-ERR-1",
+                        "title": "text finding title",
+                        "anchor": {"line_index": 5},
+                    }
+                ],
+            },
+        )
+        self._post(
+            port,
+            "/api/poller/heartbeat",
+            {
+                "id": "detail-text",
+                "status": "error",
+                "summary": "unique failing summary 7c1f",
+                "error": "unique failing error 7c1f",
+            },
+        )
+
+        cli = self._cli("poller", "detail", "detail-text")
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        out = cli.stdout
+        for expected in (
+            "Poller: detail-text",
+            "name:         Detail Text Watcher",
+            "kind:         external_observer",
+            "status:       error",
+            "enabled:      yes",
+            "interval:     45s",
+            "last_run:",
+            "last_summary: unique failing summary 7c1f",
+            "last_error:   unique failing error 7c1f",
+            "counts:       total_findings=1",
+            "runs (2):",
+            "findings (1):",
+            "TEXT-ERR-1",
+            "text finding title",
+        ):
+            self.assertIn(expected, out)
+        _, detail = self._get(port, "/api/poller/detail?id=detail-text")
+        self.assertEqual(detail["poller"]["last_error"], "unique failing error 7c1f")
+        self.assertEqual(detail["poller"]["counts"]["total_findings"], 1)
+
+    def test_tc_s2_03_limits_ordering_and_query_cost(self) -> None:
+        self.db.upsert_poller("limits", name="Limits", kind="external_observer", interval_sec=60, config={})
+        for i in range(60):
+            record_poller_heartbeat(
+                self.db,
+                "limits",
+                summary=f"hb-{i}",
+                findings=[{"fingerprint": f"fp-{i}", "title": f"finding {i}"}],
+            )
+
+        default = self._cli("poller", "detail", "limits", "--json")
+        self.assertEqual(default.returncode, 0, default.stderr)
+        default_payload = json.loads(default.stdout)
+        self.assertEqual((len(default_payload["runs"]), len(default_payload["findings"])), (30, 50))
+
+        narrow = self._cli(
+            "poller", "detail", "limits", "--runs-limit", "2", "--findings-limit", "7", "--json"
+        )
+        self.assertEqual(narrow.returncode, 0, narrow.stderr)
+        narrow_payload = json.loads(narrow.stdout)
+        self.assertEqual((len(narrow_payload["runs"]), len(narrow_payload["findings"])), (2, 7))
+
+        clamped = self._cli(
+            "poller", "detail", "limits", "--runs-limit", "0", "--findings-limit", "-3", "--json"
+        )
+        self.assertEqual(clamped.returncode, 0, clamped.stderr)
+        clamped_payload = json.loads(clamped.stdout)
+        self.assertEqual((len(clamped_payload["runs"]), len(clamped_payload["findings"])), (1, 1))
+
+        for payload in (default_payload, narrow_payload, clamped_payload):
+            self.assertEqual(payload["poller"]["counts"]["total_findings"], 60)
+            self.assertEqual(
+                [r["id"] for r in payload["runs"]],
+                sorted((r["id"] for r in payload["runs"]), reverse=True),
+            )
+            self.assertEqual(
+                [(f["last_seen_at"], f["id"]) for f in payload["findings"]],
+                sorted(((f["last_seen_at"], f["id"]) for f in payload["findings"]), reverse=True),
+            )
+
+        self.db.upsert_poller("limits-big", name="Limits Big", kind="external_observer", interval_sec=60, config={})
+        for i in range(600):
+            record_poller_heartbeat(
+                self.db,
+                "limits-big",
+                summary=f"big-{i}",
+                findings=[{"fingerprint": f"big-fp-{i}", "title": f"big finding {i}"}],
+            )
+
+        def _select_count(db: FleetDB) -> int:
+            statements: list[str] = []
+
+            def _trace(sql: str) -> None:
+                statements.append(sql)
+
+            db.conn.set_trace_callback(_trace)
+            try:
+                payload = build_poller_detail_payload(db, "limits")
+                self.assertIsNotNone(payload)
+            finally:
+                db.conn.set_trace_callback(None)
+            return sum(1 for sql in statements if sql.lstrip().upper().startswith("SELECT"))
+
+        small_selects = _select_count(self.db)
+        big_payload = build_poller_detail_payload(self.db, "limits-big")
+        self.assertIsNotNone(big_payload)
+        self.assertEqual((len(big_payload["runs"]), len(big_payload["findings"])), (30, 50))
+        self.assertEqual(big_payload["poller"]["counts"]["total_findings"], 600)
+
+        statements: list[str] = []
+
+        def _trace_big(sql: str) -> None:
+            statements.append(sql)
+
+        self.db.conn.set_trace_callback(_trace_big)
+        try:
+            build_poller_detail_payload(self.db, "limits-big")
+        finally:
+            self.db.conn.set_trace_callback(None)
+        big_selects = sum(1 for sql in statements if sql.lstrip().upper().startswith("SELECT"))
+        self.assertEqual(small_selects, big_selects)
+
+    def test_tc_s2_04_invalid_inputs_fail_and_normalize(self) -> None:
+        self.db.upsert_poller("detail-ok", name="Detail OK", kind="external_observer", interval_sec=60, config={})
+
+        missing = self._cli("poller", "detail", "Missing-QA", "--json")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("Poller not found: missing-qa", missing.stderr)
+        self.assertEqual(missing.stdout.strip(), "")
+
+        bad_id = self._cli("poller", "detail", "bad/id", "--json")
+        self.assertNotEqual(bad_id.returncode, 0)
+        self.assertIn("Invalid poller_id", bad_id.stderr)
+        self.assertEqual(bad_id.stdout.strip(), "")
+
+        bad_runs = self._cli("poller", "detail", "detail-ok", "--runs-limit", "nope", "--json")
+        self.assertNotEqual(bad_runs.returncode, 0)
+        self.assertIn("--runs-limit", bad_runs.stderr)
+        self.assertEqual(bad_runs.stdout.strip(), "")
+
+        bad_findings = self._cli("poller", "detail", "detail-ok", "--findings-limit", "nope", "--json")
+        self.assertNotEqual(bad_findings.returncode, 0)
+        self.assertIn("--findings-limit", bad_findings.stderr)
+        self.assertEqual(bad_findings.stdout.strip(), "")
+
+        fixed = self._cli("poller", "detail", "DETAIL-OK", "--json")
+        self.assertEqual(fixed.returncode, 0, fixed.stderr)
+        self.assertEqual(json.loads(fixed.stdout)["poller"]["id"], "detail-ok")
+
+    def test_tc_s2_05_detail_redacts_sensitive_values_everywhere(self) -> None:
+        port = self._start_server()
+        base_token = "BASETOKEN-SENTINEL-9fd1"
+        url_path_token = "sk-urltokenpath123456"
+        nested_password = "NESTED-PASSWORD-SENTINEL-77aa"
+        bearer_token = "BEARER-SENTINEL-55cc77dd"
+        private_key = "PRIVATE-KEY-SENTINEL-11ee"
+        anchor_api_key = "ANCHOR-API-KEY-SENTINEL-22ff"
+
+        self._post(
+            port,
+            "/api/poller/save",
+            self._save_external_observer(
+                "secret-detail",
+                name="Secret Detail",
+                config={
+                    "buglist_base_token": base_token,
+                    "buglist_url": f"https://open.feishu.cn/base/{url_path_token}?table=tbl_keep_me",
+                    "nested": {"password": nested_password},
+                    "buglist_table_id": "tbl_keep_me",
+                },
+            ),
+        )
+        self._post(
+            port,
+            "/api/poller/heartbeat",
+            {
+                "id": "secret-detail",
+                "status": "error",
+                "summary": f"Authorization: Bearer {bearer_token}",
+                "error": f"Bearer {bearer_token} rejected",
+                "details": {"private_key": private_key, "phase": "probe"},
+                "findings": [
+                    {
+                        "fingerprint": "secret-fp",
+                        "title": "secret finding",
+                        "anchor": {"api_key": anchor_api_key, "line_index": 4},
+                    }
+                ],
+            },
+        )
+
+        cli_json = self._cli("poller", "detail", "secret-detail", "--json")
+        self.assertEqual(cli_json.returncode, 0, cli_json.stderr)
+        cli_text = self._cli("poller", "detail", "secret-detail")
+        self.assertEqual(cli_text.returncode, 0, cli_text.stderr)
+        _, http_payload = self._get(port, "/api/poller/detail?id=secret-detail")
+
+        haystacks = {
+            "http": json.dumps(http_payload, ensure_ascii=False),
+            "cli_json": cli_json.stdout,
+            "cli_text": cli_text.stdout,
+            "cli_stderr": cli_json.stderr + cli_text.stderr,
+        }
+        for name, text in haystacks.items():
+            for sentinel in (
+                base_token,
+                url_path_token,
+                nested_password,
+                bearer_token,
+                private_key,
+                anchor_api_key,
+            ):
+                self.assertNotIn(sentinel, text, f"{name} leaked {sentinel}")
+
+        payload = json.loads(cli_json.stdout)
+        config = payload["poller"]["config"]
+        self.assertEqual(config["buglist_base_token"], "[REDACTED]")
+        self.assertEqual(config["nested"]["password"], "[REDACTED]")
+        self.assertEqual(config["buglist_table_id"], "tbl_keep_me")
+        self.assertIn("[REDACTED]", config["buglist_url"])
+        run = payload["runs"][0]
+        self.assertEqual(run["details"]["private_key"], "[REDACTED]")
+        self.assertEqual(run["details"]["phase"], "probe")
+        self.assertEqual(payload["findings"][0]["anchor"]["api_key"], "[REDACTED]")
+        self.assertEqual(payload["findings"][0]["anchor"]["line_index"], 4)
+        self.assertNotIn(bearer_token, run["summary"])
+        self.assertNotIn(bearer_token, run["error"])
+
+    def test_tc_s2_06_detail_reads_are_side_effect_free(self) -> None:
+        self.db.upsert_poller(
+            "idle-detail", name="Idle Detail", kind="external_observer", interval_sec=60, config={}
+        )
+
+        def _snapshot() -> str:
+            return json.dumps(
+                {
+                    "poller": self.db.get_poller("idle-detail"),
+                    "runs": self.db.list_poller_runs("idle-detail", limit=1000),
+                    "findings": self.db.list_poller_findings("idle-detail", limit=1000),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+
+        initial = _snapshot()
+        first_json = self._cli("poller", "detail", "idle-detail", "--json")
+        self.assertEqual(first_json.returncode, 0, first_json.stderr)
+        first_payload = json.loads(first_json.stdout)
+        self.assertEqual(first_payload["runs"], [])
+        self.assertEqual(first_payload["findings"], [])
+        first_text = self._cli("poller", "detail", "idle-detail")
+        self.assertEqual(first_text.returncode, 0, first_text.stderr)
+        self.assertEqual(_snapshot(), initial)
+
+        record_poller_heartbeat(self.db, "idle-detail", summary="post heartbeat summary")
+        after_heartbeat = _snapshot()
+        second_json = self._cli("poller", "detail", "idle-detail", "--json")
+        self.assertEqual(second_json.returncode, 0, second_json.stderr)
+        second_payload = json.loads(second_json.stdout)
+        self.assertEqual(len(second_payload["runs"]), 1)
+        self.assertEqual(second_payload["poller"]["last_summary"], "post heartbeat summary")
+        second_text = self._cli("poller", "detail", "idle-detail")
+        self.assertEqual(second_text.returncode, 0, second_text.stderr)
+        self.assertIn("post heartbeat summary", second_text.stdout)
+        self.assertEqual(_snapshot(), after_heartbeat)
 
     def test_tc03_cli_init_pair_idempotent_and_visible(self) -> None:
         init_args = (
