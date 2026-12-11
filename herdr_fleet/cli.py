@@ -85,6 +85,7 @@ from .poller_registry import (
     ensure_builtin_pollers_registered,
     get_poller_contract,
     get_poller_presets,
+    init_sync_bug_monitor_pair,
     upsert_poller_from_payload,
 )
 from .pollers import record_poller_heartbeat, run_poller_once
@@ -538,7 +539,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_pool_prune.add_argument("--json", action="store_true", help="Output structured JSON")
 
     # poller (local polling Agent management)
-    p_poller = sub.add_parser("poller", help="Manage local polling Agents (custom command pollers & external observers)")
+    p_poller = sub.add_parser(
+        "poller",
+        help="Manage local polling Agents (sync-bug monitors, Bug List watchers, custom command pollers & external observers)",
+    )
     poller_sub = p_poller.add_subparsers(dest="poller_action", required=True)
 
     p_poller_list = poller_sub.add_parser("list", help="List configured polling Agents and runtime counters")
@@ -547,7 +551,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_poller_add = poller_sub.add_parser("add", help="Create or update a polling Agent")
     p_poller_add.add_argument("id", help="Poller ID slug (e.g. service-health-poller)")
     p_poller_add.add_argument("--name", default="", help="Display name")
-    p_poller_add.add_argument("--kind", required=True, help="Poller kind (external_observer|custom_cmd)")
+    p_poller_add.add_argument(
+        "--kind",
+        required=True,
+        help="Poller kind (game_server_sync_monitor|feishu_buglist_watcher|external_observer|custom_cmd)",
+    )
     p_poller_add.add_argument("--description", default="", help="Free-form description")
     p_poller_add.add_argument("--interval", type=int, default=60, help="Polling interval seconds (>=10, default 60)")
     p_poller_add.add_argument("--disabled", action="store_true", help="Create in paused/disabled state")
@@ -589,6 +597,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_poller_hb.add_argument("--scanned", type=int, default=0, help="Items scanned in this tick")
     p_poller_hb.add_argument("--matched", type=int, default=0, help="Items matched in this tick")
     p_poller_hb.add_argument("--duration-ms", type=int, default=0, help="Tick duration in milliseconds")
+
+    p_poller_init = poller_sub.add_parser(
+        "init-sync-bug-monitor",
+        help="One-shot setup of the paired game-server sync monitor + Feishu Bug List watcher",
+    )
+    p_poller_init.add_argument("--env", default="test", help="hmh environment (default test)")
+    p_poller_init.add_argument("--base-token", default="", help="Feishu Bug List base token")
+    p_poller_init.add_argument("--table-id", default="", help="Feishu Bug List table ID")
+    p_poller_init.add_argument("--view-id", default="", help="Feishu Bug List view ID")
+    p_poller_init.add_argument("--owner", default="", help="Owner open_id used by the Bug List watcher")
+    p_poller_init.add_argument("--mode", choices=["native", "cooperate"], default="native", help="Bug List watcher mode (default native)")
+    p_poller_init.add_argument("--interval", type=int, default=60, help="Polling interval seconds (default 60)")
 
     # mounted (generic mounted / standing non-task Agent management)
     p_mounted = sub.add_parser("mounted", help="Manage generic mounted / standing (non-task) Agents")
@@ -683,6 +703,21 @@ def _load_json_dict_arg(raw: str) -> dict[str, Any]:
 def _handle_poller_command(cfg, db: FleetDB, args: argparse.Namespace) -> int:
     ensure_builtin_pollers_registered()
     action = args.poller_action
+
+    if action == "init-sync-bug-monitor":
+        saved = init_sync_bug_monitor_pair(
+            db,
+            env=args.env,
+            base_token=args.base_token,
+            table_id=args.table_id,
+            view_id=args.view_id,
+            owner=args.owner,
+            mode=args.mode,
+            interval=args.interval,
+        )
+        pollers = [get_poller_contract(db, p["id"]) for p in saved]
+        print(json.dumps({"ok": True, "pollers": pollers}, ensure_ascii=False, indent=2))
+        return 0
 
     if action == "add":
         poller = upsert_poller_from_payload(

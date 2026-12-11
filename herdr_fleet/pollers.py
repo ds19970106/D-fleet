@@ -145,6 +145,8 @@ def redact_sensitive_data(value: Any) -> Any:
 VALID_TICK_STATUSES = ("ok", "error", "auth_required")
 
 _POLLER_KIND_MODEL_LABELS = {
+    "game_server_sync_monitor": "sync-mon",
+    "feishu_buglist_watcher": "bug-watch",
     "external_observer": "ext-obs",
     "custom_cmd": "cmd-poll",
 }

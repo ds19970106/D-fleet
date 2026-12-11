@@ -23,7 +23,16 @@ EXTERNAL_OBSERVER_ID = "external-webhook-observer"
 CUSTOM_CMD_KIND = "custom_cmd"
 EXTERNAL_OBSERVER_KIND = "external_observer"
 
-_BUILTIN_HANDLERS: tuple[tuple[str, str, str], ...] = ()
+GAME_SERVER_SYNC_MONITOR_ID = "game-server-sync-monitor"
+FEISHU_BUGLIST_WATCHER_ID = "feishu-buglist-watcher"
+
+GAME_SERVER_SYNC_MONITOR_KIND = "game_server_sync_monitor"
+FEISHU_BUGLIST_WATCHER_KIND = "feishu_buglist_watcher"
+
+_BUILTIN_HANDLERS = (
+    (".poller_sync_monitor", GAME_SERVER_SYNC_MONITOR_KIND, "build_sync_monitor_display"),
+    (".poller_buglist", FEISHU_BUGLIST_WATCHER_KIND, "build_buglist_watcher_display"),
+)
 
 _REGISTRY_LOCK = threading.Lock()
 _BUILTIN_REGISTERED = False
@@ -85,6 +94,109 @@ def get_poller_presets() -> list[dict[str, Any]]:
         },
     ]
     return copy.deepcopy(presets)
+
+
+def build_sync_bug_monitor_pair(
+    *,
+    env: str = "test",
+    base_token: str = "",
+    table_id: str = "",
+    view_id: str = "",
+    owner: str = "",
+    mode: str = "native",
+    interval: int = 60,
+) -> list[dict[str, Any]]:
+    """Build the paired game-server sync monitor + Feishu Bug List watcher presets."""
+    clean_env = str(env or "test").strip() or "test"
+    clean_mode = str(mode or "native").strip().lower()
+    if clean_mode not in ("native", "cooperate"):
+        raise ValueError(f"mode must be 'native' or 'cooperate', got {mode!r}")
+    eff_interval = validate_poller_interval(interval)
+
+    shared_lark: dict[str, Any] = {}
+    if str(base_token or "").strip():
+        shared_lark["buglist_base_token"] = str(base_token).strip()
+    if str(table_id or "").strip():
+        shared_lark["buglist_table_id"] = str(table_id).strip()
+    if str(view_id or "").strip():
+        shared_lark["buglist_view_id"] = str(view_id).strip()
+
+    game_config = {
+        "hmh_env": clean_env,
+        "source": "realm_errors",
+        "only_sync_bugs": True,
+        **shared_lark,
+    }
+    buglist_config = {
+        "mode": clean_mode,
+        "only_sync_bugs": True,
+        "fleet_repo": "CROSS",
+        "fleet_priority": "P1",
+        **shared_lark,
+    }
+    if str(owner or "").strip():
+        buglist_config["owner_open_id"] = str(owner).strip()
+
+    return [
+        {
+            "id": GAME_SERVER_SYNC_MONITOR_ID,
+            "name": "游戏服同步 Bug 监控",
+            "kind": GAME_SERVER_SYNC_MONITOR_KIND,
+            "description": f"轮询 hmh({clean_env}) 游戏服同步报错并在飞书 Bug List 建单",
+            "interval_sec": eff_interval,
+            "enabled": True,
+            "config": game_config,
+        },
+        {
+            "id": FEISHU_BUGLIST_WATCHER_ID,
+            "name": "飞书 Bug List 轮询",
+            "kind": FEISHU_BUGLIST_WATCHER_KIND,
+            "description": (
+                "认领同步类 Bug 并自动派发 Fleet 修复（native）"
+                if clean_mode == "native"
+                else "只读镜像外部 Feishu Agent 的 Bug List 处理状态（cooperate）"
+            ),
+            "interval_sec": eff_interval,
+            "enabled": True,
+            "config": buglist_config,
+        },
+    ]
+
+
+def init_sync_bug_monitor_pair(
+    db: FleetDB,
+    *,
+    env: str = "test",
+    base_token: str = "",
+    table_id: str = "",
+    view_id: str = "",
+    owner: str = "",
+    mode: str = "native",
+    interval: int = 60,
+) -> list[dict[str, Any]]:
+    """Idempotently create or update the paired sync-bug monitoring pollers."""
+    saved: list[dict[str, Any]] = []
+    for preset in build_sync_bug_monitor_pair(
+        env=env,
+        base_token=base_token,
+        table_id=table_id,
+        view_id=view_id,
+        owner=owner,
+        mode=mode,
+        interval=interval,
+    ):
+        saved.append(
+            db.upsert_poller(
+                preset["id"],
+                name=preset["name"],
+                kind=preset["kind"],
+                description=preset["description"],
+                enabled=preset["enabled"],
+                interval_sec=preset["interval_sec"],
+                config=preset["config"],
+            )
+        )
+    return saved
 
 
 def validate_poller_interval(raw: Any, *, default: int = 60) -> int:

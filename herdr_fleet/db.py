@@ -324,6 +324,8 @@ VALID_QA_STATUSES = (
 )
 
 VALID_POLLER_KINDS = (
+    "game_server_sync_monitor",
+    "feishu_buglist_watcher",
     "external_observer",
     "custom_cmd",
 )

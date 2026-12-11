@@ -18,7 +18,7 @@ TESTS_DIR = ROOT / "tests"
 
 # Env vars legitimately read outside their single-owner config/client modules.
 ALLOWED_ENV_BY_MODULE: dict[str, set[str]] = {
-    "config.py": {"HERDR_FLEET_CONFIG", "HERDR_FLEET_STATE_DIR", "HERDR_FLEET_POOL_SLOT"},
+    "config.py": {"HERDR_FLEET_CONFIG", "HERDR_FLEET_STATE_DIR", "HERDR_FLEET_POOL_SLOT", "HMH_BIN"},
     "herdr_client.py": {"HERDR_SOCKET_PATH"},
 }
 ALLOWED_PROCESS_ENV_VARS = {"HOME", "PATH", "USER", "TMPDIR", "LANG", "TERM"}
