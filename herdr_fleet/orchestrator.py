@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -576,6 +577,221 @@ def validate_dag(
         dfs(node)
 
 
+SOFT_SUBTASK_PROMPT_WARN_CHARS = 2200
+MAX_SUBTASK_PROMPT_CHARS = 3000
+MAX_SCOPE_SUMMARY_CHARS = 260
+MAX_TEST_CASES_PER_SUBTASK = 10
+MAX_TEST_CASES_TOTAL_CHARS = 3000
+MAX_TEST_CASE_FIELD_CHARS = 200
+MAX_MOCKS_PER_CASE = 4
+MAX_MOCK_ITEM_CHARS = 80
+MAX_REPORT_SUMMARY_CHARS = 600
+MAX_TEST_EVIDENCE_CHARS = 320
+
+
+def _compact_report_text(text: str, max_chars: int) -> str:
+    s = str(text or "").strip()
+    if len(s) <= max_chars:
+        return s
+    return s[: max(0, max_chars - 1)].rstrip() + "…"
+
+
+def _find_intra_prompt_duplication(text: str) -> tuple[str, int] | None:
+    """Detect repeated rules/paragraphs within a single subtask prompt (punctuation-insensitive)."""
+    if len(text or "") < 600:
+        return None
+    prose = re.sub(r"```[\s\S]*?```", "\n", text or "")
+    prose = re.sub(r"`[^`\n]+`", " ", prose)
+    prose = re.sub(r"https?://\S+|(?<![A-Za-z0-9_])/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+", " ", prose)
+    norm_lines: list[str] = []
+    for line in prose.splitlines():
+        n = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", line).lower()
+        if len(n) >= 20:
+            norm_lines.append(n)
+    if not norm_lines:
+        return None
+    line_counts = Counter(norm_lines)
+    for n, cnt in line_counts.most_common():
+        if (cnt >= 2 and len(n) >= 50) or (cnt >= 3 and len(n) >= 24):
+            return n[:40], cnt
+    joined = "|".join(norm_lines)
+    best: tuple[str, int] | None = None
+    seen: set[str] = set()
+    win = 20
+    for n in norm_lines:
+        if len(n) < win:
+            continue
+        for i in range(0, len(n) - win + 1, 2):
+            sub = n[i : i + win]
+            if sub in seen:
+                continue
+            if len(re.findall(r"[\u4e00-\u9fff]", sub)) < 3:
+                continue
+            seen.add(sub)
+            cnt = joined.count(sub)
+            if cnt >= 3 and (best is None or cnt > best[1]):
+                best = (sub, cnt)
+    return best
+
+
+def _find_cross_subtask_copy_paste(
+    subtasks: list[dict[str, Any]],
+) -> list[tuple[str, str, int, int]]:
+    """Detect >=5 contiguous identical non-trivial lines (>=300 chars) duplicated across sibling prompts."""
+    if len(subtasks) < 2:
+        return []
+    per_sub_lines: list[tuple[str, list[str]]] = []
+    for s in subtasks:
+        lines = [
+            re.sub(r"\s+", " ", ln).strip()
+            for ln in str(s.get("prompt") or "").splitlines()
+        ]
+        norm = [ln for ln in lines if len(ln) >= 12]
+        per_sub_lines.append((str(s.get("id") or "?"), norm))
+
+    hits: list[tuple[str, str, int, int]] = []
+    for i in range(len(per_sub_lines)):
+        sid1, lines1 = per_sub_lines[i]
+        if len(lines1) < 5:
+            continue
+        windows1: dict[tuple[str, ...], int] = {}
+        for k in range(len(lines1) - 4):
+            block = tuple(lines1[k : k + 5])
+            char_len = sum(len(x) for x in block)
+            if char_len >= 300:
+                windows1[block] = char_len
+        if not windows1:
+            continue
+        for j in range(i + 1, len(per_sub_lines)):
+            sid2, lines2 = per_sub_lines[j]
+            if len(lines2) < 5:
+                continue
+            for k in range(len(lines2) - 4):
+                block = tuple(lines2[k : k + 5])
+                if block in windows1:
+                    hits.append((sid1, sid2, 5, windows1[block]))
+                    break
+    return hits
+
+
+def validate_test_cases_conciseness(
+    subtask_id: str,
+    test_cases: list[dict[str, Any]],
+    *,
+    stage: str = "qa_publish",
+) -> None:
+    """Reject bloated test-case lists at design/publish time so QA/Worker briefs stay lean."""
+    if not test_cases:
+        return
+    issues: list[str] = []
+    if len(test_cases) > MAX_TEST_CASES_PER_SUBTASK:
+        issues.append(
+            f"{subtask_id} 用例数 {len(test_cases)} 超过上限 {MAX_TEST_CASES_PER_SUBTASK} 条"
+            "（请合并等价用例，保留高杠杆主路径与关键风险断言）"
+        )
+    design_payload: list[dict[str, Any]] = []
+    for tc in test_cases:
+        tc_id = str(tc.get("id") or "?")
+        sc = str(tc.get("scenario") or "").strip()
+        ex = str(tc.get("expected") or "").strip()
+        mocks = tc.get("mocks") or []
+        if len(sc) > MAX_TEST_CASE_FIELD_CHARS:
+            issues.append(
+                f"{subtask_id}/{tc_id} scenario 长度 {len(sc)} 超过上限 {MAX_TEST_CASE_FIELD_CHARS} 字"
+            )
+        if len(ex) > MAX_TEST_CASE_FIELD_CHARS:
+            issues.append(
+                f"{subtask_id}/{tc_id} expected 长度 {len(ex)} 超过上限 {MAX_TEST_CASE_FIELD_CHARS} 字"
+            )
+        if isinstance(mocks, list):
+            if len(mocks) > MAX_MOCKS_PER_CASE:
+                issues.append(
+                    f"{subtask_id}/{tc_id} mocks 条数 {len(mocks)} 超过上限 {MAX_MOCKS_PER_CASE}"
+                )
+            for m in mocks:
+                ms = str(m or "").strip()
+                if len(ms) > MAX_MOCK_ITEM_CHARS:
+                    issues.append(
+                        f"{subtask_id}/{tc_id} mock 描述过长（{len(ms)}>{MAX_MOCK_ITEM_CHARS} 字，请改用紧凑短标签如 none / node_vm_render）"
+                    )
+                    break
+        design_payload.append(
+            {
+                "id": tc_id,
+                "title": str(tc.get("title") or ""),
+                "scenario": sc,
+                "expected": ex,
+                "kind": str(tc.get("kind") or ""),
+                "fidelity": str(tc.get("fidelity") or ""),
+                "dimension": str(tc.get("dimension") or ""),
+                "mocks": list(mocks) if isinstance(mocks, list) else [],
+            }
+        )
+    total_chars = len(json.dumps(design_payload, ensure_ascii=False, separators=(",", ":")))
+    if total_chars > MAX_TEST_CASES_TOTAL_CHARS:
+        issues.append(
+            f"{subtask_id} 用例设计总长度 {total_chars} 超过上限 {MAX_TEST_CASES_TOTAL_CHARS} 字"
+            "（请用紧凑断言表达、勿复述 prompt 需求、mocks 用短标签）"
+        )
+    if issues:
+        raise ValueError(
+            f"[{stage}] 测试用例精简门禁拦截（{subtask_id}）：" + "；".join(issues[:6])
+        )
+
+
+def validate_plan_conciseness(
+    subtasks: list[dict[str, Any]],
+    *,
+    task_id: str = "",
+) -> list[str]:
+    """Enforce lean, non-redundant subtask prompts at plan apply; returns soft-warning messages."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    refs_hint = f"tasks/{task_id}/refs/<id>_spec.md" if task_id else "refs/<id>_spec.md"
+    for s in subtasks:
+        sid = str(s.get("id") or "?")
+        prompt = str(s.get("prompt") or "")
+        plen = len(prompt)
+        if plen > MAX_SUBTASK_PROMPT_CHARS:
+            errors.append(
+                f"{sid} prompt 长度 {plen} 字超过硬上限 {MAX_SUBTASK_PROMPT_CHARS} 字："
+                "(1) 删去函数体伪代码、源码已有常量清单及系统/纲领复述，仅保留目标+契约+不变量+path:symbol指针；"
+                "(2) 若含多个独立交付目标请拆为正交子任务；"
+                f"(3) 若确有不可压缩的大段 Schema/协议表，请落盘 `{refs_hint}` 并在 prompt 仅留路径指针"
+            )
+        elif plen > SOFT_SUBTASK_PROMPT_WARN_CHARS:
+            warnings.append(
+                f"{sid} prompt 偏长（{plen} 字 > 建议值 {SOFT_SUBTASK_PROMPT_WARN_CHARS} 字，上限 {MAX_SUBTASK_PROMPT_CHARS} 字），建议进一步删减伪代码/重复说明"
+            )
+        scope_summary = str(s.get("scope_summary") or "")
+        if len(scope_summary) > MAX_SCOPE_SUMMARY_CHARS:
+            errors.append(
+                f"{sid} scope_summary 长度 {len(scope_summary)} 字超过上限 {MAX_SCOPE_SUMMARY_CHARS} 字（请浓缩为一句做什么+不做什么）"
+            )
+        dup = _find_intra_prompt_duplication(prompt)
+        if dup:
+            sample, cnt = dup
+            errors.append(
+                f"{sid} prompt 存在同篇内规则复读（片段 '{sample}' 重复 {cnt} 次）；同一规则请提炼到顶部只写一次"
+            )
+        tcs = s.get("test_cases") or []
+        if tcs:
+            try:
+                validate_test_cases_conciseness(sid, tcs, stage="plan_apply")
+            except ValueError as exc:
+                errors.append(str(exc))
+
+    for sid1, sid2, n_lines, n_chars in _find_cross_subtask_copy_paste(subtasks):
+        errors.append(
+            f"子任务 {sid1} 与 {sid2} 存在跨子任务复制粘贴（连续 {n_lines} 行 / {n_chars} 字完全相同）；"
+            "公共背景请留给任务上下文或 refs/ 文件指针，严禁在各子任务重复粘贴"
+        )
+
+    if errors:
+        raise ValueError("Plan 精简门禁拦截：" + " | ".join(errors[:6]))
+    return warnings
+
+
 def apply_plan(
     cfg: FleetConfig,
     db: FleetDB,
@@ -700,6 +916,12 @@ def apply_plan(
 
     allowed_external = existing_global_ids | set(existing_same_task.keys())
     validate_dag(normalized, external_ids=allowed_external)
+    for warn_msg in validate_plan_conciseness(normalized, task_id=task_id):
+        db.add_event(
+            "plan_conciseness_warn",
+            warn_msg,
+            task_id=task_id,
+        )
     for sid1, sid2, repo_n, shared in detect_parallel_write_scope_overlaps(normalized):
         db.add_event(
             "plan_scope_overlap_warn",
@@ -7409,6 +7631,15 @@ def publish_qa_design(
                 incoming,
                 preserve_user_cases=True,
             )
+            active_for_conciseness = [
+                tc
+                for tc in merged_for_gate
+                if not (
+                    str(tc.get("source") or "").strip().lower() == "planner"
+                    and str(tc.get("status") or "").strip().lower() == "planned"
+                )
+            ]
+            validate_test_cases_conciseness(sid, active_for_conciseness, stage="qa_publish")
             _enforce_acceptance_gate(
                 db,
                 cur_sub,
@@ -8070,6 +8301,7 @@ def submit_test_plan(
     if not incoming:
         raise ValueError("test_cases must contain at least one test case")
 
+    validate_test_cases_conciseness(subtask_id, incoming, stage="test_plan")
     merged = merge_test_cases(sub.get("test_cases") or [], incoming, preserve_user_cases=True)
     _enforce_acceptance_gate(db, sub, test_cases=merged, stage="test_plan")
     incoming_ids = {str(tc.get("id") or "").strip() for tc in incoming}
@@ -8334,6 +8566,9 @@ def report_subtask(
     merged_test_cases = list(sub.get("test_cases") or [])
     if test_results:
         norm_results = normalize_test_cases(test_results, default_source="worker")
+        for tc in norm_results:
+            if tc.get("evidence"):
+                tc["evidence"] = _compact_report_text(str(tc["evidence"]), MAX_TEST_EVIDENCE_CHARS)
         merged_test_cases = merge_test_cases(merged_test_cases, norm_results, preserve_user_cases=True)
 
     sub_kind = sub.get("subtask_kind", "task")
@@ -8486,7 +8721,7 @@ def report_subtask(
 
     fields: dict[str, Any] = {
         "status": effective_status,
-        "summary": summary,
+        "summary": _compact_report_text(summary, MAX_REPORT_SUMMARY_CHARS),
         "artifacts": final_artifacts,
         "check_result": checks,
         "merged_commit": merged_commit or None,

@@ -91,11 +91,14 @@ from .pollers import record_poller_heartbeat, run_poller_once
 from .mounted_agents import (
     build_mounted_agent_detail_payload,
     build_mounted_agents_payload,
+    build_mounted_repair_task_spec,
+    clear_mounted_agent_error,
     heartbeat_mounted_agent,
     normalize_mounted_agent_id,
     register_mounted_agent,
     remove_mounted_agent,
     report_mounted_agent,
+    set_mounted_agent_enabled,
 )
 from .web_server import (
     DASHBOARD_HTML_PATH,
@@ -638,6 +641,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_m_rm = mounted_sub.add_parser("remove", help="Remove a mounted Agent and its recent items")
     p_m_rm.add_argument("agent_id", help="Mounted agent ID")
 
+    p_m_rep_fix = mounted_sub.add_parser("repair", help="Handle or repair an anomalous mounted Agent")
+    p_m_rep_fix.add_argument("agent_id", help="Mounted agent ID")
+    p_m_rep_fix.add_argument(
+        "--action",
+        choices=("ai_task", "retry", "clear_error", "pause", "enable"),
+        default="ai_task",
+        help="Repair action (default: ai_task)",
+    )
+    p_m_rep_fix.add_argument("--note", default="", help="Optional diagnostic note or desired fix")
+    p_m_rep_fix.add_argument("--repo", default="", help="Optional target repo for ai_task")
+    p_m_rep_fix.add_argument("--priority", default="P1", help="Priority for ai_task (P0..P3, default P1)")
+
     return parser
 
 
@@ -872,7 +887,7 @@ def _report_cli_error(exc: ValueError) -> int:
     return 2
 
 
-def _handle_mounted_command(cfg, db: FleetDB, args: argparse.Namespace) -> int:
+def _handle_mounted_command(cfg, db: FleetDB, args: argparse.Namespace, *, herdr: HerdrClient | None = None) -> int:
     action = args.mounted_action
 
     if action == "list":
@@ -972,6 +987,64 @@ def _handle_mounted_command(cfg, db: FleetDB, args: argparse.Namespace) -> int:
         if not deleted:
             raise SystemExit(f"Mounted agent not found: {aid}")
         print(json.dumps({"ok": True, "deleted": aid}, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "repair":
+        aid = normalize_mounted_agent_id(args.agent_id)
+        repair_action = str(args.action or "ai_task").strip().lower()
+        note = str(args.note or "").strip()
+        if repair_action == "clear_error":
+            updated = clear_mounted_agent_error(db, aid, summary=note)
+            print(json.dumps({"ok": True, "action": "clear_error", "agent_id": aid, "agent": updated}, ensure_ascii=False, indent=2))
+            return 0
+        if repair_action in ("pause", "enable"):
+            updated = set_mounted_agent_enabled(db, aid, enabled=(repair_action == "enable"))
+            print(json.dumps({"ok": True, "action": repair_action, "agent_id": aid, "agent": updated}, ensure_ascii=False, indent=2))
+            return 0
+        if repair_action == "retry":
+            if db.get_poller(aid) is None:
+                if db.get_mounted_agent(aid) is None:
+                    raise SystemExit(f"Mounted agent not found: {aid}")
+                raise SystemExit("External mounted agent cannot be retried directly; use --action ai_task or clear_error")
+            run_res = run_poller_once(cfg, db, aid, dry_run=False, force=True, herdr=herdr)
+            print(json.dumps({"ok": True, "action": "retry", "agent_id": aid, "run": run_res}, ensure_ascii=False, indent=2))
+            return 0
+        spec = build_mounted_repair_task_spec(
+            db,
+            aid,
+            note=note,
+            repo=str(args.repo or "").strip(),
+            priority=args.priority,
+            available_repos=list(cfg.repos.keys()),
+        )
+        client = herdr or HerdrClient()
+        submitted = submit_task(
+            cfg,
+            db,
+            client,
+            title=spec["title"],
+            description=spec["description"],
+            repo=spec["repo"],
+            priority=spec["priority"],
+        )
+        task_obj = (
+            submitted.get("task")
+            if isinstance(submitted, dict) and isinstance(submitted.get("task"), dict)
+            else (submitted if isinstance(submitted, dict) else {})
+        )
+        tid = str(task_obj.get("id") or "")
+        db.add_event(
+            "mounted_repair_dispatched",
+            f"已为异常挂载 Agent {aid} 派发 AI 修复任务 {tid}",
+            task_id=tid or None,
+        )
+        print(
+            json.dumps(
+                {"ok": True, "action": "ai_task", "agent_id": aid, "task_id": tid, "task": task_obj},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
 
     raise SystemExit(f"Unknown mounted action: {action}")
@@ -1904,7 +1977,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "mounted":
             try:
-                return _handle_mounted_command(cfg, db, args)
+                return _handle_mounted_command(cfg, db, args, herdr=herdr)
             except (ValueError, LookupError) as exc:
                 raise SystemExit(str(exc)) from exc
 

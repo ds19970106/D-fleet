@@ -24,17 +24,37 @@ from herdr_fleet.token_monitor import (
 )
 from herdr_fleet.db import FleetDB
 from herdr_fleet.orchestrator import (
+    MAX_REPORT_SUMMARY_CHARS,
+    MAX_SUBTASK_PROMPT_CHARS,
+    MAX_TEST_CASE_FIELD_CHARS,
+    MAX_TEST_EVIDENCE_CHARS,
+    SOFT_SUBTASK_PROMPT_WARN_CHARS,
     _build_effective_agent_args,
     apply_plan,
     detect_parallel_write_scope_overlaps,
+    publish_qa_design,
+    report_subtask,
+    submit_test_plan,
 )
 from herdr_fleet.prompts import (
     _format_profiles_desc,
     build_merge_push_prompt,
     build_planner_prompt,
+    build_qa_design_prompt,
     build_test_review_prompt,
     build_worker_prompt,
 )
+
+
+class _FakeHerdrClient:
+    def snapshot(self) -> dict:
+        return {"agents": [], "panes": [], "workspaces": [], "tabs": []}
+
+    def pane_read(self, pane_id: str, *, lines: int = 30) -> str:
+        return ""
+
+    def agent_close(self, target: str) -> None:
+        return None
 
 
 class PromptHygieneTests(unittest.TestCase):
@@ -403,6 +423,297 @@ class PromptHygieneTests(unittest.TestCase):
         self.assertIn("think-pro-api", planner_b)
         self.assertIn("think-lite-api", planner_b)
         self.assertLessEqual(len(planner_b), 4500, f"Planner brief exceeded budget: {len(planner_b)} chars")
+
+    def test_plan_conciseness_gate_hard_cap_soft_warn_and_dedup(self) -> None:
+        with FleetDB(self.cfg.db_path) as db:
+            # 1) Soft warn range (2200 < len <= 3000) succeeds and logs plan_conciseness_warn
+            t1 = db.create_task("Soft warn plan", "herdr-fleet")
+            soft_prompt = "\n".join(
+                f"- 独立契约项 {i:02d}：校验模块 M{i:02d} 的状态机不变量与失败回滚路径 {i * 37}."
+                for i in range(1, 62)
+            )
+            self.assertGreater(len(soft_prompt), SOFT_SUBTASK_PROMPT_WARN_CHARS)
+            self.assertLessEqual(len(soft_prompt), MAX_SUBTASK_PROMPT_CHARS)
+            saved = apply_plan(
+                self.cfg,
+                db,
+                t1["id"],
+                {
+                    "subtasks": [
+                        {
+                            "id": "s1",
+                            "title": "Soft warn subtask",
+                            "repo": "herdr-fleet",
+                            "write_scope": ["herdr_fleet/db.py"],
+                            "profile": "fast-exec",
+                            "prompt": soft_prompt,
+                        }
+                    ]
+                },
+            )
+            self.assertEqual(len(saved), 1)
+            events = db.recent_events(task_id=t1["id"])
+            self.assertTrue(any(e["kind"] == "plan_conciseness_warn" for e in events))
+
+            # 2) Hard cap (>3000 chars) rejected with refs/ escape-hatch guidance
+            t2 = db.create_task("Oversized plan", "herdr-fleet")
+            huge_prompt = "\n".join(
+                f"- 冗长条文 {i:03d}：在模块 K{i:03d} 中检查参数 V{i:03d} 并执行额外校验 {i * 19}."
+                for i in range(1, 95)
+            )
+            self.assertGreater(len(huge_prompt), MAX_SUBTASK_PROMPT_CHARS)
+            with self.assertRaisesRegex(ValueError, "refs/.*_spec\\.md"):
+                apply_plan(
+                    self.cfg,
+                    db,
+                    t2["id"],
+                    {
+                        "subtasks": [
+                            {
+                                "id": "s1",
+                                "title": "Huge prompt",
+                                "repo": "herdr-fleet",
+                                "write_scope": ["herdr_fleet/db.py"],
+                                "profile": "fast-exec",
+                                "prompt": huge_prompt,
+                            }
+                        ]
+                    },
+                )
+
+            # 3) Intra-prompt self-duplication (mixed punctuation, like T045-s3) rejected
+            t3 = db.create_task("Self-dup plan", "herdr-fleet")
+            dup_prompt = (
+                "改造提示词红线。\n"
+                + ("\n".join(f"- 独立改动点 {i}：更新模块 F{i} 的配置与字段校验逻辑。" for i in range(1, 22)))
+                + "\n1. Planner：严禁规划用 Mock、Stub、FakeRuntime、回环桩或手写 JSON 替代真实组件。\n"
+                + "2. Worker：严禁用 Mock/Stub/FakeRuntime/回环桩替代真实进程。\n"
+                + "3. QA：严禁在用例中用 Mock、Stub、FakeRuntime、回环桩替代核心组件。\n"
+            )
+            with self.assertRaisesRegex(ValueError, "同篇内规则复读"):
+                apply_plan(
+                    self.cfg,
+                    db,
+                    t3["id"],
+                    {
+                        "subtasks": [
+                            {
+                                "id": "s1",
+                                "title": "Self-dup prompt",
+                                "repo": "herdr-fleet",
+                                "write_scope": ["herdr_fleet/prompts.py"],
+                                "profile": "fast-exec",
+                                "prompt": dup_prompt,
+                            }
+                        ]
+                    },
+                )
+
+            # 4) Cross-subtask copy-paste (>=5 identical lines & >=300 chars) rejected
+            t4 = db.create_task("Cross-dup plan", "herdr-fleet")
+            shared_block = "\n".join(
+                f"公共背景段落第 {i} 行：这里详细复述了整个跨仓架构的历史沿革、目录结构、环境依赖清单与发布流程约束说明，每行长度稳定超过七十个字符。"
+                for i in range(1, 7)
+            )
+            with self.assertRaisesRegex(ValueError, "跨子任务复制粘贴"):
+                apply_plan(
+                    self.cfg,
+                    db,
+                    t4["id"],
+                    {
+                        "subtasks": [
+                            {
+                                "id": "s1",
+                                "title": "Sub 1",
+                                "repo": "herdr-fleet",
+                                "write_scope": ["herdr_fleet/a.py"],
+                                "profile": "fast-exec",
+                                "prompt": f"子任务1目标。\n{shared_block}",
+                            },
+                            {
+                                "id": "s2",
+                                "title": "Sub 2",
+                                "repo": "herdr-fleet",
+                                "write_scope": ["herdr_fleet/b.py"],
+                                "profile": "fast-exec",
+                                "prompt": f"子任务2目标。\n{shared_block}",
+                            },
+                        ]
+                    },
+                )
+
+            # 5) Oversized scope_summary rejected
+            with self.assertRaisesRegex(ValueError, "scope_summary"):
+                apply_plan(
+                    self.cfg,
+                    db,
+                    t4["id"],
+                    {
+                        "subtasks": [
+                            {
+                                "id": "s1",
+                                "title": "Long scope",
+                                "repo": "herdr-fleet",
+                                "write_scope": ["herdr_fleet/a.py"],
+                                "scope_summary": "边界描述" * 80,
+                                "profile": "fast-exec",
+                                "prompt": "短任务书",
+                            }
+                        ]
+                    },
+                )
+
+    def test_qa_publish_test_plan_conciseness_and_report_compaction(self) -> None:
+        herdr = _FakeHerdrClient()
+        with FleetDB(self.cfg.db_path) as db:
+            t = db.create_task("QA conciseness task", "herdr-fleet")
+            saved = apply_plan(
+                self.cfg,
+                db,
+                t["id"],
+                {
+                    "subtasks": [
+                        {
+                            "id": "s1",
+                            "title": "Unit module",
+                            "repo": "herdr-fleet",
+                            "write_scope": ["herdr_fleet/db.py"],
+                            "profile": "fast-exec",
+                            "qa_mode": "pre_impl",
+                            "prompt": "实现精简数据校验与迁移。",
+                        }
+                    ]
+                },
+            )
+            sid = saved[0]["id"]
+
+            # Reject >200 char scenario in qa_publish
+            with self.assertRaisesRegex(ValueError, "测试用例精简门禁拦截"):
+                publish_qa_design(
+                    self.cfg,
+                    db,
+                    herdr,
+                    target_id=sid,
+                    test_cases=[
+                        {
+                            "id": "TC-01",
+                            "title": "过长场景",
+                            "scenario": "非常冗长的场景描述" * 30,
+                            "expected": "ok",
+                            "kind": "unit",
+                            "fidelity": "L1",
+                            "dimension": "happy",
+                            "mocks": [],
+                        }
+                    ],
+                    auto_dispatch=False,
+                )
+
+            # Reject >80 char verbose mock essay in submit_test_plan
+            with self.assertRaisesRegex(ValueError, "mock 描述过长"):
+                submit_test_plan(
+                    self.cfg,
+                    db,
+                    herdr,
+                    subtask_id=sid,
+                    test_cases=[
+                        {
+                            "id": "TC-01",
+                            "title": "啰嗦mock",
+                            "scenario": "调用校验函数",
+                            "expected": "抛 ValueError",
+                            "kind": "unit",
+                            "fidelity": "L1",
+                            "dimension": "boundary",
+                            "mocks": ["这是一段非常长的解释性废话用于说明为什么这里不启动真实后端服务只用内存桩" * 3],
+                        }
+                    ],
+                    trigger_review=False,
+                )
+
+            # Reject >10 cases
+            with self.assertRaisesRegex(ValueError, "超过上限 10 条"):
+                publish_qa_design(
+                    self.cfg,
+                    db,
+                    herdr,
+                    target_id=sid,
+                    test_cases=[
+                        {
+                            "id": f"TC-{i:02d}",
+                            "title": f"用例 {i}",
+                            "scenario": f"校验场景 {i}",
+                            "expected": f"断言 {i} 通过",
+                            "kind": "unit",
+                            "fidelity": "L1",
+                            "dimension": "happy",
+                            "mocks": [],
+                        }
+                        for i in range(1, 12)
+                    ],
+                    auto_dispatch=False,
+                )
+
+            # Compact valid QA cases publish cleanly
+            pub = publish_qa_design(
+                self.cfg,
+                db,
+                herdr,
+                target_id=sid,
+                test_cases=[
+                    {
+                        "id": "TC-01",
+                        "title": "正常校验",
+                        "scenario": "合法输入调用校验函数",
+                        "expected": "返回空告警列表",
+                        "kind": "unit",
+                        "fidelity": "L1",
+                        "dimension": "happy",
+                        "mocks": ["none"],
+                    }
+                ],
+                auto_dispatch=False,
+            )
+            self.assertEqual(pub["total_test_cases"], 1)
+
+            # report_subtask non-blocking compaction on huge summary & evidence
+            huge_summary = "完成了大量改动并验证通过。" * 80
+            huge_evidence = "测试输出日志详情一行又一行。" * 50
+            self.assertGreater(len(huge_summary), MAX_REPORT_SUMMARY_CHARS)
+            self.assertGreater(len(huge_evidence), MAX_TEST_EVIDENCE_CHARS)
+            rep = report_subtask(
+                self.cfg,
+                db,
+                herdr,
+                subtask_id=sid,
+                status="done",
+                summary=huge_summary,
+                test_results=[
+                    {
+                        "id": "TC-01",
+                        "status": "pass",
+                        "evidence": huge_evidence,
+                    }
+                ],
+                auto_dispatch=False,
+            )
+            self.assertLessEqual(len(rep["subtask"]["summary"]), MAX_REPORT_SUMMARY_CHARS)
+            self.assertLessEqual(len(rep["subtask"]["test_cases"][0]["evidence"]), MAX_TEST_EVIDENCE_CHARS)
+
+            # Planner & QA prompts include compact authoring instructions and stay in budget
+            qa_p = build_qa_design_prompt(
+                t,
+                [saved[0]],
+                self.cfg,
+                mode="pre_impl",
+                target_id=sid,
+                all_subtasks=[saved[0]],
+            )
+            self.assertIn("紧凑用例硬门禁", qa_p)
+            self.assertIn(str(MAX_TEST_CASE_FIELD_CHARS), qa_p)
+            pl_p = build_planner_prompt(t, self.cfg)
+            self.assertIn("任务书精简四段式", pl_p)
+            self.assertIn("3,000 字", pl_p)
 
 
 if __name__ == "__main__":

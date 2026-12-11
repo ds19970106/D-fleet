@@ -82,11 +82,15 @@ from .mounted_agents import (
     PayloadTooLargeError,
     build_mounted_agent_detail_payload,
     build_mounted_agents_payload,
+    build_mounted_repair_task_spec,
+    clear_mounted_agent_error,
+    find_mounted_repair_tasks,
     heartbeat_mounted_agent,
     normalize_mounted_agent_id,
     register_mounted_agent,
     remove_mounted_agent,
     report_mounted_agent,
+    set_mounted_agent_enabled,
 )
 
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024  # 64 MB per file
@@ -789,6 +793,7 @@ def build_state_payload(
         "poller_presets": get_poller_presets(),
         "mounted_agents": mounted_agents_payload,
         "mounted_summary": mounted_summary,
+        "mounted_repair_tasks": find_mounted_repair_tasks(slim_tasks, events=events),
     }
 
 
@@ -1849,6 +1854,7 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                 "/api/mounted-agent/heartbeat",
                 "/api/mounted-agent/report",
                 "/api/mounted-agent/remove",
+                "/api/mounted-agent/repair",
             ):
                 try:
                     body = self._read_mounted_json_body()
@@ -1893,6 +1899,107 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                             return
                         _invalidate_state_cache()
                         self._send_json({"ok": True, "deleted": aid})
+                        return
+                    if parsed.path == "/api/mounted-agent/repair":
+                        raw_id = body.get("agent_id") if body.get("agent_id") is not None else body.get("id")
+                        aid = normalize_mounted_agent_id(raw_id)
+                        action = str(body.get("action") or "ai_task").strip().lower()
+                        note = str(body.get("note") or "").strip()
+                        repo_override = str(body.get("repo") or "").strip()
+                        priority_val = body.get("priority", 1)
+                        if action not in ("ai_task", "retry", "clear_error", "pause", "enable"):
+                            raise ValueError(
+                                f"Unsupported mounted repair action {action!r}. "
+                                "Expected one of: ai_task, retry, clear_error, pause, enable"
+                            )
+                        with FleetDB(cfg.db_path) as db:
+                            if action == "clear_error":
+                                updated_agent = clear_mounted_agent_error(db, aid, summary=note)
+                                _invalidate_state_cache()
+                                self._send_json(
+                                    {
+                                        "ok": True,
+                                        "action": "clear_error",
+                                        "agent_id": aid,
+                                        "agent": updated_agent,
+                                    }
+                                )
+                                return
+                            if action in ("pause", "enable"):
+                                updated_agent = set_mounted_agent_enabled(db, aid, enabled=(action == "enable"))
+                                _invalidate_state_cache()
+                                self._send_json(
+                                    {
+                                        "ok": True,
+                                        "action": action,
+                                        "agent_id": aid,
+                                        "agent": updated_agent,
+                                    }
+                                )
+                                return
+                            if action == "retry":
+                                if db.get_poller(aid) is None:
+                                    if db.get_mounted_agent(aid) is None:
+                                        raise LookupError(f"Mounted agent not found: {aid}")
+                                    raise ValueError(
+                                        "外部挂载 Agent 无法由服务端直接重试执行，请使用「派发 AI 修复任务」或「清除异常状态」"
+                                    )
+                                run_res = run_poller_once(
+                                    cfg, db, aid, dry_run=False, force=True, herdr=client
+                                )
+                                detail = build_mounted_agent_detail_payload(db, aid, items_limit=5, runs_limit=5)
+                                _invalidate_state_cache()
+                                self._send_json(
+                                    {
+                                        "ok": True,
+                                        "action": "retry",
+                                        "agent_id": aid,
+                                        "run": run_res,
+                                        "agent": (detail or {}).get("agent"),
+                                    }
+                                )
+                                return
+                            # action == "ai_task"
+                            spec = build_mounted_repair_task_spec(
+                                db,
+                                aid,
+                                note=note,
+                                repo=repo_override,
+                                priority=priority_val,
+                                available_repos=list(cfg.repos.keys()),
+                            )
+                            submitted = submit_task(
+                                cfg,
+                                db,
+                                client,
+                                title=spec["title"],
+                                description=spec["description"],
+                                repo=spec["repo"],
+                                priority=spec["priority"],
+                            )
+                            task_obj = (
+                                submitted.get("task")
+                                if isinstance(submitted, dict) and isinstance(submitted.get("task"), dict)
+                                else (submitted if isinstance(submitted, dict) else {})
+                            )
+                            tid = str(task_obj.get("id") or "")
+                            db.add_event(
+                                "mounted_repair_dispatched",
+                                f"已为异常挂载 Agent {aid} 派发 AI 修复任务 {tid}",
+                                task_id=tid or None,
+                            )
+                        _invalidate_state_cache()
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "action": "ai_task",
+                                "agent_id": aid,
+                                "task_id": tid,
+                                "task": task_obj,
+                                "result": submitted,
+                                "agent": spec["agent"],
+                            }
+                        )
                         return
                 except PayloadTooLargeError as exc:
                     self._send_json({"error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)

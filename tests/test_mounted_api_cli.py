@@ -779,6 +779,165 @@ class MountedCliTests(MountedApiTestBase):
         self.assertEqual(empty.returncode, 0, empty.stderr)
         self.assertEqual(json.loads(empty.stdout)["pollers"], [])
 
+    def test_mounted_repair_api_and_cli_flows(self) -> None:
+        from unittest.mock import patch
+        from herdr_fleet.mounted_agents import build_mounted_repair_task_spec
+
+        port = self._start_server()
+
+        # 1. Builtin poller in error state (missing required config) + secret in config
+        fake_key = "sk-" + "dummytestkey" + "123456"
+        self._post(
+            port,
+            "/api/poller/save",
+            {
+                "id": "buglist-broken",
+                "name": "飞书 Bug List 轮询",
+                "kind": "feishu_buglist_watcher",
+                "interval_sec": 60,
+                "enabled": True,
+                "config": {"mode": "native", "api_key": fake_key},
+            },
+        )
+        with FleetDB(self.cfg.db_path) as db:
+            db.update_poller_runtime(
+                "buglist-broken",
+                status="error",
+                last_error="feishu_buglist_watcher 缺少必填配置: buglist_base_token, buglist_table_id",
+            )
+            spec = build_mounted_repair_task_spec(
+                db,
+                "buglist-broken",
+                note="请帮我补齐配置并验证",
+                available_repos=["D-fleet", "ANGE"],
+            )
+        self.assertEqual(spec["repo"], "D-fleet")
+        self.assertIn("buglist_base_token", spec["description"])
+        self.assertIn("请帮我补齐配置并验证", spec["description"])
+        self.assertNotIn(fake_key, spec["description"])
+        self.assertIn("[REDACTED]", spec["description"])
+
+        # 2. External mounted agent in error state
+        self._post(
+            port,
+            "/api/mounted-agent/register",
+            {
+                "agent_id": "ext-broken-bot",
+                "name": "外部异常机器人",
+                "kind": "feishu_bot",
+                "status": "error",
+                "last_error": "WebSocket 鉴权失败 (token=Bearer secret_tok_9999)",
+                "display": {"summary_text": "连接断开", "action_hint": "请检查凭据"},
+            },
+        )
+
+        # Retry on external mounted agent returns 400 with actionable error
+        _, ext_retry = self._post(
+            port,
+            "/api/mounted-agent/repair",
+            {"agent_id": "ext-broken-bot", "action": "retry"},
+            expect=400,
+        )
+        self.assertIn("外部挂载", ext_retry["error"])
+
+        # Clear error on external mounted agent restores online status and clears last_error/action_hint
+        _, cleared = self._post(
+            port,
+            "/api/mounted-agent/repair",
+            {"agent_id": "ext-broken-bot", "action": "clear_error", "note": "凭据已更新"},
+        )
+        self.assertTrue(cleared["ok"])
+        self.assertEqual(cleared["action"], "clear_error")
+        self.assertEqual(cleared["agent"]["status"], "online")
+        self.assertEqual(cleared["agent"]["last_error"], "")
+        self.assertEqual(cleared["agent"]["display"]["action_hint"], "")
+        self.assertEqual(cleared["agent"]["display"]["summary_text"], "凭据已更新")
+
+        # Pause and re-enable external mounted agent
+        _, paused = self._post(
+            port,
+            "/api/mounted-agent/repair",
+            {"agent_id": "ext-broken-bot", "action": "pause"},
+        )
+        self.assertEqual(paused["agent"]["status"], "paused")
+        self.assertFalse(paused["agent"]["enabled"])
+
+        _, enabled = self._post(
+            port,
+            "/api/mounted-agent/repair",
+            {"agent_id": "ext-broken-bot", "action": "enable"},
+        )
+        self.assertEqual(enabled["agent"]["status"], "online")
+        self.assertTrue(enabled["agent"]["enabled"])
+
+        # Dispatch AI repair task via HTTP API (mock submit_task returning task dict directly, matching real submit_task)
+        def _fake_submit(cfg, db, client, *, title, description, repo, priority, **kwargs):
+            task = db.create_task(title, repo, description=description, priority=priority)
+            db.update_task(task["id"], status="planning")
+            return db.get_task(task["id"])
+
+        with patch("herdr_fleet.web_server.submit_task", side_effect=_fake_submit):
+            _, ai_res = self._post(
+                port,
+                "/api/mounted-agent/repair",
+                {
+                    "agent_id": "buglist-broken",
+                    "action": "ai_task",
+                    "note": "帮我排查飞书多维表格配置",
+                    "priority": 0,
+                },
+            )
+        self.assertTrue(ai_res["ok"])
+        self.assertEqual(ai_res["action"], "ai_task")
+        tid = str(ai_res["task_id"])
+        self.assertTrue(tid.startswith("T"))
+        self.assertIn("buglist-broken", ai_res["task"]["title"])
+        self.assertEqual(ai_res["task"]["priority"], 0)
+
+        # While AI repair task is actively planning/queued/running, /api/state marks is_repairing=True to hide top alert
+        _, st_repairing = self._get(port, "/api/state?force=1")
+        rep_entry = (st_repairing.get("mounted_repair_tasks") or {}).get("buglist-broken")
+        self.assertIsNotNone(rep_entry)
+        self.assertEqual(rep_entry["task_id"], tid)
+        self.assertTrue(rep_entry["is_repairing"])
+        self.assertEqual(rep_entry["repair_state"], "repairing")
+
+        # Queued / waiting-for-slot repair task also stays is_repairing=True
+        with FleetDB(self.cfg.db_path) as db:
+            db.update_task(tid, status="queued")
+        _, st_queued = self._get(port, "/api/state?force=1")
+        rep_queued = (st_queued.get("mounted_repair_tasks") or {}).get("buglist-broken")
+        self.assertTrue(rep_queued["is_repairing"])
+        self.assertEqual(rep_queued["repair_state"], "repairing")
+
+        # If AI repair task becomes blocked or failed, is_repairing flips False so top alert re-appears
+        with FleetDB(self.cfg.db_path) as db:
+            db.update_task(tid, status="blocked")
+        _, st_blocked = self._get(port, "/api/state?force=1")
+        rep_blocked = (st_blocked.get("mounted_repair_tasks") or {}).get("buglist-broken")
+        self.assertFalse(rep_blocked["is_repairing"])
+        self.assertEqual(rep_blocked["repair_state"], "failed_or_blocked")
+
+        # If AI repair task finishes done while mounted agent is still error, is_repairing is False (re-alerts)
+        with FleetDB(self.cfg.db_path) as db:
+            db.update_task(tid, status="done")
+        _, st_done = self._get(port, "/api/state?force=1")
+        rep_done = (st_done.get("mounted_repair_tasks") or {}).get("buglist-broken")
+        self.assertFalse(rep_done["is_repairing"])
+        self.assertEqual(rep_done["repair_state"], "finished")
+
+        # Clear error on builtin poller via CLI
+        cli_clear = self._cli("mounted", "repair", "buglist-broken", "--action", "clear_error")
+        self.assertEqual(cli_clear.returncode, 0, cli_clear.stderr)
+        cli_payload = json.loads(cli_clear.stdout)
+        self.assertTrue(cli_payload["ok"])
+        self.assertEqual(cli_payload["agent"]["status"], "idle")
+        self.assertEqual(cli_payload["agent"]["last_error"], "")
+
+        # Unknown agent returns 404, invalid action returns 400
+        self._post(port, "/api/mounted-agent/repair", {"agent_id": "no-such-agent", "action": "clear_error"}, expect=404)
+        self._post(port, "/api/mounted-agent/repair", {"agent_id": "buglist-broken", "action": "bogus"}, expect=400)
+
 
 if __name__ == "__main__":
     unittest.main()

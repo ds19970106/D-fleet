@@ -701,11 +701,16 @@
     /* Bento Overview Strip */
     .bento-top {
       display: grid;
-      grid-template-columns: 1.55fr 1fr 0.95fr;
+      grid-template-columns: minmax(380px, 1.48fr) minmax(260px, 1fr) minmax(270px, 1.02fr);
       gap: 12px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
+      align-items: stretch;
     }
-    @media (max-width: 1100px) {
+    @media (max-width: 1180px) {
+      .bento-top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .bento-card.bento-pulse { grid-column: 1 / -1; }
+    }
+    @media (max-width: 720px) {
       .bento-top { grid-template-columns: 1fr; }
     }
 
@@ -716,11 +721,12 @@
       box-shadow: var(--shadow-card);
     }
     .bento-card {
-      padding: 15px 18px;
+      padding: 14px 16px;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
-      gap: 10px;
+      justify-content: flex-start;
+      gap: 12px;
+      min-width: 0;
     }
     .eyebrow {
       font-size: 11.5px;
@@ -730,22 +736,28 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
+      min-height: 22px;
     }
 
     /* Fleet Pulse Hero Card */
     .pulse-body {
       display: flex;
       align-items: center;
-      gap: 24px;
-      flex-wrap: wrap;
+      gap: 16px;
+      flex-wrap: nowrap;
+      flex: 1;
+    }
+    @media (max-width: 560px) {
+      .pulse-body { flex-wrap: wrap; }
     }
     .ring-wrap {
       position: relative;
-      width: 92px;
-      height: 92px;
+      width: 84px;
+      height: 84px;
       flex-shrink: 0;
     }
-    .ring-wrap svg { width: 92px; height: 92px; transform: rotate(-90deg); }
+    .ring-wrap svg { width: 84px; height: 84px; transform: rotate(-90deg); }
     .ring-bg { fill: none; stroke: #edf1ef; stroke-width: 8; }
     .ring-fg {
       fill: none;
@@ -763,14 +775,14 @@
       justify-content: center;
     }
     .ring-num {
-      font-size: 22px;
+      font-size: 21px;
       font-weight: 700;
       letter-spacing: -0.03em;
       font-variant-numeric: tabular-nums;
       line-height: 1.1;
     }
     .ring-cap {
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--ink-3);
       font-family: var(--mono);
     }
@@ -779,35 +791,43 @@
       flex: 1;
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-      min-width: 240px;
+      gap: 8px;
+      min-width: 0;
+    }
+    @media (max-width: 560px) {
+      .metric-row { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 100%; }
     }
     .metric-tile {
-      padding: 11px 12px;
-      border-radius: 13px;
+      padding: 9px 10px;
+      border-radius: 12px;
       background: var(--surface-soft);
       border: 1px solid var(--line);
-      transition: border-color 0.2s ease;
+      transition: border-color 0.2s ease, background 0.2s ease;
+      min-width: 0;
     }
     .metric-tile.alert {
       background: var(--coral-soft);
       border-color: rgba(207, 53, 46, 0.28);
     }
     .metric-label {
-      font-size: 11.5px;
+      font-size: 11px;
       color: var(--ink-2);
       display: flex;
       align-items: center;
       gap: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .mini-dot {
       width: 6px;
       height: 6px;
       border-radius: 50%;
+      flex-shrink: 0;
     }
     .metric-num {
       margin-top: 4px;
-      font-size: 23px;
+      font-size: 21px;
       font-weight: 700;
       letter-spacing: -0.03em;
       font-variant-numeric: tabular-nums;
@@ -818,32 +838,42 @@
     .model-list {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
+      max-height: 148px;
+      overflow-y: auto;
+      padding-right: 2px;
     }
     .model-row {
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
     }
     .model-head {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 12.5px;
+      gap: 8px;
+      font-size: 12px;
     }
     .model-tag {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       font-weight: 600;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .model-counts {
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: 11px;
       color: var(--ink-2);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .bar-track {
-      height: 7px;
+      height: 6px;
       border-radius: 999px;
       background: #eef2f0;
       overflow: hidden;
@@ -858,37 +888,72 @@
     .guard-grid {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
     }
     .guard-item {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 5px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
     }
     .guard-head {
       display: flex;
       justify-content: space-between;
-      font-size: 12px;
+      align-items: baseline;
+      gap: 8px;
+      font-size: 11.5px;
       color: var(--ink-2);
+    }
+    .guard-label-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .guard-thresh {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--ink-3);
+      white-space: nowrap;
     }
     .guard-head strong {
       color: var(--ink);
       font-family: var(--mono);
-      font-weight: 600;
+      font-weight: 650;
+      font-size: 12px;
+      white-space: nowrap;
     }
+    .bento-foot {
+      margin-top: auto;
+      padding-top: 6px;
+      border-top: 1px dashed var(--line);
+      font-size: 11px;
+      color: var(--ink-3);
+      font-family: var(--mono);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bento-foot b { color: var(--ink-2); font-weight: 650; }
+    .bento-foot.is-warn { color: var(--coral); }
 
     /* Auth Pools Strip */
     .auth-pools-card {
       grid-column: 1 / -1;
-      padding: 16px 22px 18px;
+      padding: 13px 18px 15px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
     }
     .pool-grid {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 12px;
+      gap: 10px;
     }
     @media (max-width: 1100px) {
       .pool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -897,13 +962,13 @@
       .pool-grid { grid-template-columns: 1fr; }
     }
     .pool-tile {
-      padding: 12px 14px;
-      border-radius: 14px;
+      padding: 10px 12px;
+      border-radius: 13px;
       background: var(--surface-soft);
       border: 1px solid var(--line);
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       transition: all 0.16s ease;
     }
     .pool-tile.in-cooldown {
@@ -2138,10 +2203,148 @@
     }
     .cluster-breakdown b { color: var(--ink-2); font-weight: 650; }
 
-    .mounted-section { margin-bottom: 16px; overflow: hidden; }
-    .mounted-head { align-items: flex-start; }
-    .mounted-head-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-    .mounted-head-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .mounted-section {
+      margin-bottom: 14px;
+      overflow: hidden;
+      transition: box-shadow 0.25s ease, border-color 0.25s ease;
+    }
+    .mounted-head {
+      position: relative;
+      align-items: center;
+      transition: padding 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.25s ease, background 0.2s ease;
+    }
+    .mounted-head-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      min-width: 0;
+      cursor: pointer;
+      user-select: none;
+    }
+    .mounted-head-main:hover .mounted-chevron-btn {
+      background: var(--surface-soft);
+      border-color: var(--line-strong);
+      color: var(--ink);
+    }
+    .mounted-chevron-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+    }
+    .mounted-chevron {
+      width: 14px;
+      height: 14px;
+      transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+      transform: rotate(0deg);
+    }
+    .mounted-section.is-collapsed .mounted-chevron {
+      transform: rotate(-90deg);
+    }
+    .mounted-head-sub {
+      transition: opacity 0.2s ease, max-height 0.26s cubic-bezier(0.22, 1, 0.36, 1), margin 0.26s ease;
+      max-height: 26px;
+      overflow: hidden;
+    }
+    .mounted-section.is-collapsed .mounted-head-sub {
+      opacity: 0;
+      max-height: 0;
+      margin-top: 0;
+    }
+    .mounted-head-tools {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .mounted-filter-tools {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+      transform-origin: right center;
+    }
+    .mounted-section.is-collapsed .mounted-filter-tools {
+      opacity: 0;
+      transform: translateX(8px);
+      pointer-events: none;
+      position: absolute;
+      visibility: hidden;
+    }
+    .mounted-section.is-collapsed .mounted-head {
+      padding-top: 11px;
+      padding-bottom: 11px;
+      border-bottom-color: transparent;
+    }
+    .mounted-collapse {
+      display: grid;
+      grid-template-rows: 1fr;
+      opacity: 1;
+      transition:
+        grid-template-rows 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.24s ease;
+    }
+    .mounted-collapse-inner {
+      overflow: hidden;
+      min-height: 0;
+      transform: translateY(0);
+      transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .mounted-section.is-collapsed .mounted-collapse {
+      grid-template-rows: 0fr;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .mounted-section.is-collapsed .mounted-collapse-inner {
+      transform: translateY(-8px);
+    }
+    .mounted-alert-pill {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--coral-soft);
+      color: var(--coral);
+      border: 1px solid rgba(207, 53, 46, 0.22);
+      font-size: 11px;
+      font-weight: 650;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.16s ease, transform 0.16s ease;
+    }
+    .mounted-alert-pill.show { display: inline-flex; }
+    .mounted-alert-pill:hover { background: #fde2e1; transform: translateY(-0.5px); }
+    .mounted-alert-pill.is-repairing {
+      background: var(--sky-soft);
+      color: var(--sky);
+      border-color: rgba(30, 94, 201, 0.22);
+    }
+    .mounted-alert-pill.is-repairing:hover { background: #ddeafe; }
+    .m-repairing-strip {
+      padding: 7px 10px;
+      border-radius: 9px;
+      background: var(--sky-soft);
+      color: var(--sky);
+      border: 1px solid rgba(30, 94, 201, 0.2);
+      font-size: 11.5px;
+      line-height: 1.45;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
     .mounted-active-badge {
       display: inline-flex;
       align-items: center;
@@ -2157,9 +2360,9 @@
     }
     .mounted-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
       gap: 12px;
-      padding: 16px 18px 20px;
+      padding: 14px 18px 18px;
       min-width: 0;
     }
     @media (max-width: 680px) {
@@ -2335,7 +2538,72 @@
     }
     .mounted-banner.show { display: flex; }
     .mounted-banner b { font-weight: 700; }
+    .mounted-banner-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
     .agent-row.is-mounted { background: linear-gradient(180deg, #ffffff 0%, #f7f6ff 100%); }
+
+    /* Mounted repair modal */
+    .modal.mounted-repair-modal { max-width: 760px; width: 94vw; }
+    .m-repair-section {
+      padding: 13px 15px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--surface-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .m-repair-section-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .m-repair-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .m-repair-diag-box {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #fff5f5;
+      border: 1px solid rgba(207, 53, 46, 0.22);
+      color: var(--coral);
+      font-size: 12.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .m-repair-tip {
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--amber-soft);
+      border: 1px solid rgba(178, 98, 8, 0.18);
+      color: var(--amber);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .m-detail-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+    }
 
     /* Mounted detail modal */
     .modal.mounted-detail-modal { max-width: 880px; width: 94vw; }
@@ -2575,7 +2843,7 @@
     <!-- Bento Top Strip -->
     <section class="bento-top">
       <!-- Fleet Pulse -->
-      <div class="card bento-card">
+      <div class="card bento-card bento-pulse">
         <div class="eyebrow">
           <span>集群运行状态</span>
           <span id="tasksCaption" style="font-family:var(--mono); color:var(--ink-2)">0 个活跃任务</span>
@@ -2611,7 +2879,7 @@
             </div>
           </div>
         </div>
-        <div id="clusterBreakdown" class="cluster-breakdown">任务 <b>0</b> · 挂载 <b>0</b></div>
+        <div id="clusterBreakdown" class="bento-foot"><span>任务 <b>0</b> · 挂载 <b>0</b></span><span>实时巡检中</span></div>
       </div>
 
       <!-- Model Distribution -->
@@ -2619,13 +2887,14 @@
         <div class="eyebrow">
           <span>模型与挂载分布</span>
           <div style="display:flex; align-items:center; gap:8px;">
-            <span>大模型 · 常驻 Agent 类型</span>
+            <span style="font-size:11px; color:var(--ink-3);">模型 · 常驻类型</span>
             <button type="button" class="btn ghost xs" onclick="openModelConfigModal()" title="配置模型分流、权重与并发">配置</button>
           </div>
         </div>
         <div id="modelList" class="model-list">
           <div style="color:var(--ink-3); font-size:12.5px;">读取中...</div>
         </div>
+        <div id="modelListFoot" class="bento-foot"><span>按模型与挂载类型聚合</span><span></span></div>
       </div>
 
       <!-- Host Guard -->
@@ -2636,18 +2905,28 @@
         </div>
         <div class="guard-grid">
           <div class="guard-item">
-            <div class="guard-head"><span>可用内存占比</span><strong id="gMemVal">--</strong></div>
+            <div class="guard-head">
+              <span class="guard-label-wrap"><span>可用内存</span><span id="gMemThresh" class="guard-thresh"></span></span>
+              <strong id="gMemVal">--</strong>
+            </div>
             <div class="bar-track"><div id="gMemBar" class="bar-fill" style="width:0%; background:#1b8a5a;"></div></div>
           </div>
           <div class="guard-item">
-            <div class="guard-head"><span>磁盘剩余空间</span><strong id="gDiskVal">--</strong></div>
+            <div class="guard-head">
+              <span class="guard-label-wrap"><span>磁盘剩余</span><span id="gDiskThresh" class="guard-thresh"></span></span>
+              <strong id="gDiskVal">--</strong>
+            </div>
             <div class="bar-track"><div id="gDiskBar" class="bar-fill" style="width:0%; background:#3b82f6;"></div></div>
           </div>
           <div class="guard-item">
-            <div class="guard-head"><span>CPU 负载 (1m)</span><strong id="gLoadVal">--</strong></div>
+            <div class="guard-head">
+              <span class="guard-label-wrap"><span>CPU 负载 (1m)</span><span id="gLoadThresh" class="guard-thresh"></span></span>
+              <strong id="gLoadVal">--</strong>
+            </div>
             <div class="bar-track"><div id="gLoadBar" class="bar-fill" style="width:0%; background:#8b7cf6;"></div></div>
           </div>
         </div>
+        <div id="guardFoot" class="bento-foot"><span>单核负载 --</span><span>资源准入监控</span></div>
       </div>
 
       <!-- Auth Pools (Quota Load-Balancing & Rate-Limit Cooldown) -->
@@ -2673,25 +2952,38 @@
     <section id="tab-overview" class="tab-panel active">
       <section id="mountedAgentsSection" class="card mounted-section" aria-label="常驻 / 挂载 Agent">
         <div class="panel-head mounted-head">
-          <div class="mounted-head-main">
+          <div class="mounted-head-main" onclick="toggleMountedSection()" title="点击收起或展开挂载 Agent 面板">
+            <button id="mountedChevronBtn" type="button" class="mounted-chevron-btn" aria-expanded="true" aria-controls="mountedCollapsible" onclick="event.stopPropagation(); toggleMountedSection()" title="收起 / 展开">
+              <svg class="mounted-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
             <div>
               <div class="panel-title">常驻 / 挂载 Agent</div>
-              <div class="panel-sub">业务无关的常驻进程与内置调度器，按统一契约自动展示</div>
+              <div class="panel-sub mounted-head-sub">业务无关的常驻进程与内置调度器，按统一契约自动展示</div>
             </div>
             <span id="mountedActiveBadge" class="mounted-active-badge">活跃 0 / 共 0</span>
+            <button id="mountedAlertBadge" type="button" class="mounted-alert-pill" onclick="event.stopPropagation(); openMountedAlertsFromHeader()" title="点击展开并聚焦异常挂载 Agent"></button>
           </div>
           <div class="mounted-head-tools">
-            <span class="chip-filter mounted-filter active" data-mfilter="all" onclick="setMountedFilter('all')">全部</span>
-            <span class="chip-filter mounted-filter" data-mfilter="active" onclick="setMountedFilter('active')">活跃</span>
-            <span class="chip-filter mounted-filter" data-mfilter="alert" onclick="setMountedFilter('alert')">告警</span>
-            <span class="chip-filter mounted-filter" data-mfilter="offline" onclick="setMountedFilter('offline')">离线</span>
-            <input id="mountedSearch" class="search-input" type="search" placeholder="搜索挂载 Agent..." oninput="renderMountedAgents()" />
+            <div class="mounted-filter-tools">
+              <span class="chip-filter mounted-filter active" data-mfilter="all" onclick="setMountedFilter('all')">全部</span>
+              <span class="chip-filter mounted-filter" data-mfilter="active" onclick="setMountedFilter('active')">活跃</span>
+              <span class="chip-filter mounted-filter" data-mfilter="alert" onclick="setMountedFilter('alert')">告警</span>
+              <span class="chip-filter mounted-filter" data-mfilter="offline" onclick="setMountedFilter('offline')">离线</span>
+              <input id="mountedSearch" class="search-input" type="search" placeholder="搜索挂载 Agent..." oninput="renderMountedAgents()" />
+            </div>
             <button type="button" class="btn xs primary" onclick="openMountedRegisterModal('external')">+ 接入 / 添加</button>
+            <button id="mountedToggleBtn" type="button" class="btn xs ghost" onclick="toggleMountedSection()" title="收起或展开常驻 Agent 面板">收起</button>
           </div>
         </div>
-        <div id="mountedActionBanner" class="mounted-banner"></div>
-        <div id="mountedGrid" class="mounted-grid">
-          <div class="mounted-empty" style="grid-column:1/-1;"><div class="empty-title">读取常驻 Agent 中...</div></div>
+        <div id="mountedCollapsible" class="mounted-collapse">
+          <div class="mounted-collapse-inner">
+            <div id="mountedActionBanner" class="mounted-banner"></div>
+            <div id="mountedGrid" class="mounted-grid">
+              <div class="mounted-empty" style="grid-column:1/-1;"><div class="empty-title">读取常驻 Agent 中...</div></div>
+            </div>
+          </div>
         </div>
       </section>
       <div id="workspaceGrid" class="workspace-grid">
@@ -3315,6 +3607,22 @@
     </div>
   </div>
 
+  <div id="mountedRepairModal" class="modal-backdrop" onclick="if (event.target === this) closeMountedRepairModal()">
+    <div class="modal mounted-repair-modal" role="dialog" aria-modal="true" aria-labelledby="mountedRepairTitle">
+      <div class="panel-head" style="border-bottom:1px solid var(--line);">
+        <div>
+          <div id="mountedRepairTitle" class="panel-title">挂载 Agent 异常处理</div>
+          <div id="mountedRepairSub" class="panel-sub">快速修改配置、重试执行、清除异常状态，或一键派发 Fleet AI 诊断修复任务</div>
+        </div>
+        <button class="btn ghost xs" type="button" onclick="closeMountedRepairModal()">✕</button>
+      </div>
+      <div id="mountedRepairBody" class="m-detail-body"></div>
+      <div class="modal-foot">
+        <button class="btn" type="button" onclick="closeMountedRepairModal()">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div id="mountedRegisterModal" class="modal-backdrop" onclick="if (event.target === this) closeMountedRegisterModal()">
     <div class="modal mounted-register-modal" role="dialog" aria-modal="true" aria-labelledby="mountedRegisterTitle">
       <div class="panel-head" style="border-bottom:1px solid var(--line);">
@@ -3550,6 +3858,9 @@
     let lastReposSig = "";
     let inspectingSubtaskKey = null; // { taskId, subtaskId }
     let mountedFilter = "all";
+    let mountedSectionCollapsed = (() => {
+      try { return localStorage.getItem("fleet_mounted_collapsed") === "1"; } catch (_) { return false; }
+    })();
     let mountedDetailAgentId = "";
     let mountedDetailData = null;
     let mountedDetailLoading = false;
@@ -3557,6 +3868,9 @@
     let mountedDetailTab = "items";
     let editingMountedBuiltinId = "";
     let mountedBuiltinBaseConfig = {};
+    let mountedRepairAgentId = "";
+    let mountedRepairDetail = null;
+    let mountedRepairBusy = false;
     const draftFiles = { submit: [], send: [], followup: [] }; // [{ path, name, size }]
 
     function genRequestId() {
@@ -3913,7 +4227,10 @@
       document.getElementById("ringCap").textContent = `/ ${maxActive}`;
       document.getElementById("tasksCaption").textContent = `${mountedCount(s.active_tasks)} 个活跃任务 · 共 ${mountedCount(s.total_tasks)} 个`;
       const breakdown = document.getElementById("clusterBreakdown");
-      if (breakdown) breakdown.innerHTML = `任务 <b>${taskAgents}</b> · 挂载 <b>${mountedAgents}</b>`;
+      if (breakdown) {
+        const capPct = Math.round((totalAgents / maxActive) * 100);
+        breakdown.innerHTML = `<span>任务 <b>${taskAgents}</b> · 挂载 <b>${mountedAgents}</b></span><span>槽位占用 <b>${capPct}%</b></span>`;
+      }
 
       const circ = 238.76;
       const ratio = Math.min(1, totalAgents / maxActive);
@@ -3921,11 +4238,18 @@
 
       // Model + mounted kind distribution
       const ml = document.getElementById("modelList");
+      const mlFoot = document.getElementById("modelListFoot");
       const mEntries = Object.entries(state.by_model || {});
       if (!mEntries.length) {
         ml.innerHTML = `<div style="color:var(--ink-3); font-size:12.5px;">暂无在线或挂载 Agent</div>`;
+        if (mlFoot) mlFoot.innerHTML = `<span>当前无活跃分布</span><span>共 0 类</span>`;
       } else {
         const maxM = Math.max(1, ...mEntries.map(([, c]) => mountedCount((c || {}).total)));
+        const mountedKindsCnt = mEntries.filter(([name]) => String(name).toLowerCase().startsWith("mounted:")).length;
+        const modelKindsCnt = mEntries.length - mountedKindsCnt;
+        if (mlFoot) {
+          mlFoot.innerHTML = `<span>大模型 <b>${modelKindsCnt}</b> 类 · 挂载 <b>${mountedKindsCnt}</b> 类</span><span>总计 <b>${totalAgents}</b></span>`;
+        }
         ml.innerHTML = mEntries.map(([name, raw]) => {
           const c = raw || {};
           const total = mountedCount(c.total);
@@ -3955,23 +4279,39 @@
         gp.className = g.admitted ? "pill p-working" : "pill p-blocked";
         gp.textContent = g.admitted ? "水位健康" : "已触发限流";
 
+        const minMem = g.thresholds?.min_free_mem_pct || 15;
+        const minDisk = g.thresholds?.min_free_disk_gb || 20;
+        const maxLoad = g.thresholds?.max_load_per_core || 3.5;
+
         const memPct = g.free_mem_pct ?? 0;
         document.getElementById("gMemVal").textContent = g.free_mem_pct !== null ? `${memPct}%` : "n/a";
+        const memThreshEl = document.getElementById("gMemThresh");
+        if (memThreshEl) memThreshEl.textContent = `≥${minMem}%`;
         const memBar = document.getElementById("gMemBar");
         memBar.style.width = `${Math.min(100, memPct)}%`;
-        memBar.style.background = memPct < (g.thresholds?.min_free_mem_pct || 15) ? "#cf352e" : "#1b8a5a";
+        memBar.style.background = memPct < minMem ? "#cf352e" : "#1b8a5a";
 
         document.getElementById("gDiskVal").textContent = `${g.free_disk_gb.toFixed(1)} GB`;
+        const diskThreshEl = document.getElementById("gDiskThresh");
+        if (diskThreshEl) diskThreshEl.textContent = `≥${minDisk}G`;
         const diskBar = document.getElementById("gDiskBar");
         diskBar.style.width = `${Math.min(100, Math.round((g.free_disk_gb / 250) * 100))}%`;
-        diskBar.style.background = g.free_disk_gb < (g.thresholds?.min_free_disk_gb || 20) ? "#cf352e" : "#2563eb";
+        diskBar.style.background = g.free_disk_gb < minDisk ? "#cf352e" : "#2563eb";
 
         const loadRatio = g.load_1m / Math.max(1, g.cpu_count);
-        const maxLoad = g.thresholds?.max_load_per_core || 3.5;
         document.getElementById("gLoadVal").textContent = `${g.load_1m.toFixed(2)} / ${g.cpu_count}c`;
+        const loadThreshEl = document.getElementById("gLoadThresh");
+        if (loadThreshEl) loadThreshEl.textContent = `≤${maxLoad}/c`;
         const loadBar = document.getElementById("gLoadBar");
         loadBar.style.width = `${Math.min(100, Math.round((loadRatio / maxLoad) * 100))}%`;
         loadBar.style.background = loadRatio > maxLoad ? "#cf352e" : "#6c5ce7";
+
+        const gFoot = document.getElementById("guardFoot");
+        if (gFoot) {
+          gFoot.classList.toggle("is-warn", !g.admitted);
+          const reasonsTxt = Array.isArray(g.reasons) && g.reasons.length ? g.reasons.join(" · ") : "准入策略正常";
+          gFoot.innerHTML = `<span>单核负载 <b>${loadRatio.toFixed(2)}</b></span><span>${esc(g.admitted ? "准入策略正常" : reasonsTxt)}</span>`;
+        }
       }
 
       renderAuthPools();
@@ -4475,11 +4815,32 @@
       return String(v);
     }
 
+    function mountedRepairInfo(agentId) {
+      const aid = String(agentId || "").trim().toLowerCase();
+      if (!aid) return null;
+      const map = state && state.mounted_repair_tasks;
+      if (map && typeof map === "object" && map[aid]) return map[aid];
+      return null;
+    }
+
+    function isMountedBeingRepaired(agentId) {
+      const info = mountedRepairInfo(agentId);
+      return Boolean(info && info.is_repairing === true);
+    }
+
     function renderAlerts() {
       const box = document.getElementById("alertBanner");
       const alerts = (state && state.alerts) ? state.alerts : [];
       const tokenAlerts = (state && Array.isArray(state.token_alerts)) ? state.token_alerts : [];
-      if (!alerts.length && !tokenAlerts.length) {
+      const mountedAlerts = (state && Array.isArray(state.mounted_agents))
+        ? state.mounted_agents.filter(a => {
+            if (!a || a.is_active !== true) return false;
+            if (!MOUNTED_ALERT_STATUSES.has(String(a.status || "").toLowerCase())) return false;
+            const aid = String(a.agent_id || a.id || "");
+            return !isMountedBeingRepaired(aid);
+          })
+        : [];
+      if (!alerts.length && !tokenAlerts.length && !mountedAlerts.length) {
         box.classList.remove("show");
         box.innerHTML = "";
         return;
@@ -4490,6 +4851,7 @@
       const headParts = [];
       if (needInputCnt) headParts.push(`${needInputCnt} 个任务待回复确认`);
       if (errCnt) headParts.push(`${errCnt} 个子任务异常 / 阻塞`);
+      if (mountedAlerts.length) headParts.push(`${mountedAlerts.length} 个挂载 Agent 异常`);
       if (tokenAlerts.length) headParts.push(`${tokenAlerts.length} 个任务上下文/Token 占比偏高`);
       const headTitle = `⚠ 检测到 ${headParts.join("，")}`;
       const agentAlertHtml = alerts.map(al => `
@@ -4509,6 +4871,42 @@
           </div>
         </div>
       `).join("");
+      const mountedAlertHtml = mountedAlerts.map(ma => {
+        const aid = String(ma.agent_id || ma.id || "");
+        const idAttr = esc(encodeURIComponent(aid));
+        const st = mountedStatusMeta(ma.status);
+        const src = mountedSourceMeta(ma.source);
+        const isBuiltin = String(ma.source || "") === "builtin";
+        const disp = (ma.display && typeof ma.display === "object") ? ma.display : {};
+        const reason = String(ma.last_error || disp.action_hint || disp.summary_text || `挂载 Agent ${st.label}`).trim();
+        const rep = mountedRepairInfo(aid);
+        const repTid = rep && rep.task_id ? normalizeLinkedTaskId(rep.task_id) : "";
+        let repTag = "";
+        if (rep && !rep.is_repairing && repTid) {
+          const repLabel = rep.repair_state === "failed_or_blocked"
+            ? `AI 修复 ${repTid} 阻塞/失败`
+            : `AI 任务 ${repTid} 未消除异常`;
+          repTag = `<span class="pill p-failed" style="font-size:10px; padding:1px 6px;">${esc(repLabel)}</span>`;
+        }
+        return `
+          <div class="alert-item" style="border-left:3px solid var(--coral);">
+            <div class="alert-item-main">
+              <span class="pill p-blocked">挂载${esc(st.label)}</span>
+              <strong style="font-family:var(--mono);">${esc(ma.name || aid)}</strong>
+              <span class="m-source ${src.cls}">${esc(src.label)}</span>
+              ${repTag}
+              <span class="alert-reason">${esc(reason)}</span>
+            </div>
+            <div style="display:flex; gap:6px; flex-shrink:0; flex-wrap:wrap;">
+              ${repTid ? `<button class="btn xs" onclick="jumpToFleetTask('${repTid}')">查看 ${repTid} ↗</button>` : ""}
+              <button class="btn xs primary" onclick="openMountedRepairModal('${idAttr}')" title="打开挂载 Agent 异常处理入口（改配置 / 重试 / AI 排查修复 / 清除异常）">处理异常</button>
+              ${isBuiltin ? `<button class="btn xs" onclick="mountedEditAction('${idAttr}')">改配置</button>` : ""}
+              ${isBuiltin ? `<button class="btn xs" onclick="mountedRunAction('${idAttr}', false)">重试</button>` : ""}
+              <button class="btn xs ghost" onclick="openMountedDetail('${idAttr}')">详情</button>
+            </div>
+          </div>
+        `;
+      }).join("");
       const tokenAlertHtml = tokenAlerts.map(ta => `
         <div class="alert-item" style="border-left:3px solid ${ta.severity === 'critical' ? 'var(--coral)' : 'var(--amber)'};">
           <div class="alert-item-main">
@@ -4530,13 +4928,13 @@
              <button class="btn xs primary" onclick="dispatchTokenOptimizationTask('')" title="汇总全部 ${tokenAlerts.length} 条 Token 报警与当前上下文体检，一键派发 Fleet AI 自主优化任务">🤖 一键派发 AI 优化任务 (${tokenAlerts.length}条)</button>
              <button class="btn xs ghost" onclick="dismissAllTokenAlerts()" title="清空当前全部历史 Token 告警（优化后的新任务如再超标会自动重新报警）">全部忽略历史告警</button>
            </span>`
-        : `<span style="font-size:11.5px; font-weight:500; opacity:0.85;">点击操作按钮处理异常或跳转终端</span>`;
+        : `<span style="font-size:11.5px; font-weight:500; opacity:0.85;">点击操作按钮处理异常、修复挂载 Agent 或跳转终端</span>`;
       box.innerHTML = `
         <div class="alert-head" style="flex-wrap:wrap; gap:8px;">
           <span>${headTitle}</span>
           ${tokenHeadActions}
         </div>
-        <div class="alert-list">${agentAlertHtml}${tokenAlertHtml}</div>
+        <div class="alert-list">${agentAlertHtml}${mountedAlertHtml}${tokenAlertHtml}</div>
       `;
     }
 
@@ -5181,11 +5579,25 @@
       const idAttr = esc(encodeURIComponent(id));
       const caps = mountedActionCaps(a);
       const isBuiltin = String(a.source || "") === "builtin";
-      let out = `<button type="button" class="btn xs ghost" onclick="event.stopPropagation(); openMountedDetail('${idAttr}')">详情</button>`;
+      const st = String(a.status || "").toLowerCase();
+      const needsRepair = MOUNTED_ALERT_STATUSES.has(st) || st === "offline" || a.ttl_expired === true || Boolean(String(a.last_error || "").trim());
+      const rep = (typeof mountedRepairInfo === "function") ? mountedRepairInfo(id) : null;
+      const repairing = Boolean(rep && rep.is_repairing && rep.task_id);
+      let out = "";
+      if (repairing) {
+        const repTid = normalizeLinkedTaskId(rep.task_id);
+        if (repTid) {
+          out += `<button type="button" class="btn xs sky" onclick="event.stopPropagation(); jumpToFleetTask('${repTid}')" title="AI 正在修复该挂载 Agent 异常，点击查看任务进度">🤖 修复中 ${repTid} ↗</button>`;
+        }
+        out += `<button type="button" class="btn xs" onclick="event.stopPropagation(); openMountedRepairModal('${idAttr}')">处理异常</button>`;
+      } else if (needsRepair) {
+        out += `<button type="button" class="btn xs primary" style="background:var(--coral); border-color:var(--coral);" onclick="event.stopPropagation(); openMountedRepairModal('${idAttr}')" title="进入挂载 Agent 异常处理入口：改配置 / 重试 / AI 排查修复 / 清除异常">处理异常</button>`;
+      }
+      out += `<button type="button" class="btn xs ghost" onclick="event.stopPropagation(); openMountedDetail('${idAttr}')">详情</button>`;
       if (isBuiltin) {
         const hasRun = caps.has("run") || caps.has("run_once") || caps.has("poll");
         if (hasRun) {
-          out += `<button type="button" class="btn xs primary" onclick="event.stopPropagation(); mountedRunAction('${idAttr}', false)">立即执行</button>`;
+          out += `<button type="button" class="btn xs ${(needsRepair || repairing) ? "" : "primary"}" onclick="event.stopPropagation(); mountedRunAction('${idAttr}', false)">立即执行</button>`;
           if (caps.has("dry_run")) {
             out += `<button type="button" class="btn xs sky" onclick="event.stopPropagation(); mountedRunAction('${idAttr}', true)">Dry-Run</button>`;
           }
@@ -5213,11 +5625,14 @@
       const status = mountedStatusMeta(a.status);
       const source = mountedSourceMeta(a.source);
       const isAlert = MOUNTED_ALERT_STATUSES.has(String(a.status || "").toLowerCase());
+      const rep = (typeof mountedRepairInfo === "function") ? mountedRepairInfo(id) : null;
+      const repairing = Boolean(rep && rep.is_repairing && rep.task_id);
+      const repTid = repairing ? normalizeLinkedTaskId(rep.task_id) : "";
       const summary = String(display.summary_text || a.description || "").trim();
       const err = String(a.last_error || "").trim();
       const alertText = err || (isAlert ? `状态：${status.label}` : "");
       const idAttr = esc(encodeURIComponent(id));
-      return `<article class="mounted-card ${isAlert ? "is-alert" : ""}" onclick="openMountedDetail('${idAttr}')" title="点击查看 ${esc(name)} 详情">
+      return `<article class="mounted-card ${(isAlert && !repairing) ? "is-alert" : ""}" onclick="openMountedDetail('${idAttr}')" title="点击查看 ${esc(name)} 详情">
         <div class="mounted-card-top">
           <div class="mounted-name-wrap">
             <div class="mounted-name">${esc(name)}</div>
@@ -5226,7 +5641,9 @@
           <span class="m-status ${status.cls}">${esc(status.label)}</span>
         </div>
         ${summary ? `<div class="m-summary">${esc(summary)}</div>` : ""}
-        ${alertText ? `<div class="m-alert-strip">${esc(alertText)}</div>` : ""}
+        ${repairing
+          ? `<div class="m-repairing-strip"><span>🤖 AI 正在处理异常（${esc(repTid || rep.task_id)} · ${esc(STATUS_CN[rep.display_status] || rep.display_status || "执行中")}）</span>${repTid ? `<button type="button" class="fleet-badge" onclick="event.stopPropagation(); jumpToFleetTask('${repTid}')">查看 ${repTid} ↗</button>` : ""}</div>`
+          : (alertText ? `<div class="m-alert-strip">${esc(alertText)}</div>` : "")}
         <div class="m-heartbeat">${esc(mountedHeartbeatText(a))}</div>
         ${mountedMetricsHtml(display.metrics)}
         ${mountedBadgesHtml(display.badges)}
@@ -5250,11 +5667,25 @@
       const rows = [];
       for (const a of list) {
         if (!a) continue;
+        const aid = String(a.agent_id || a.id || "");
+        if (typeof isMountedBeingRepaired === "function" && isMountedBeingRepaired(aid)) continue;
         const display = (a.display && typeof a.display === "object") ? a.display : {};
+        const st = String(a.status || "").toLowerCase();
+        const isAlert = MOUNTED_ALERT_STATUSES.has(st);
         const hint = String(display.action_hint || "").trim();
-        if (!hint && String(a.status || "") !== "auth_required") continue;
+        const err = String(a.last_error || "").trim();
+        if (!hint && !isAlert) continue;
+        const idAttr = esc(encodeURIComponent(aid));
         const name = a.name || a.id || a.agent_id || "挂载 Agent";
-        rows.push(`<div><b>${esc(name)}</b>：${esc(hint || "需要完成授权后恢复")}</div>`);
+        const isBuiltin = String(a.source || "") === "builtin";
+        const msg = hint || err || (st === "auth_required" ? "需要完成授权后恢复" : `当前状态异常（${mountedStatusMeta(st).label}）`);
+        rows.push(`<div class="mounted-banner-row">
+          <span><b>${esc(name)}</b>：${esc(msg)}</span>
+          <span style="display:flex; gap:6px; flex-shrink:0;">
+            <button type="button" class="btn xs primary" onclick="openMountedRepairModal('${idAttr}')">处理异常</button>
+            ${isBuiltin ? `<button type="button" class="btn xs" onclick="mountedEditAction('${idAttr}')">改配置</button>` : ""}
+          </span>
+        </div>`);
       }
       return rows.join("");
     }
@@ -5304,11 +5735,16 @@
       const status = mountedStatusMeta(a.status);
       const source = mountedSourceMeta(a.source);
       const summary = String(display.summary_text || a.description || "").trim();
-      const idAttr = esc(encodeURIComponent(String(a.agent_id || a.id || "")));
+      const errText = String(a.last_error || display.action_hint || "").trim();
+      const aid = String(a.agent_id || a.id || "");
+      const idAttr = esc(encodeURIComponent(aid));
       const isAlert = MOUNTED_ALERT_STATUSES.has(String(a.status || "").toLowerCase());
+      const rep = (typeof mountedRepairInfo === "function") ? mountedRepairInfo(aid) : null;
+      const repairing = Boolean(rep && rep.is_repairing && rep.task_id);
+      const repTid = repairing ? normalizeLinkedTaskId(rep.task_id) : "";
       const avatarBg = source.cls === "builtin" ? "var(--teal-soft)" : "var(--iris-soft)";
       const avatarFg = source.cls === "builtin" ? "var(--teal)" : "var(--iris)";
-      return `<div class="agent-row is-mounted ${isAlert ? "is-blocked" : ""}" onclick="openMountedDetail('${idAttr}')" title="${esc(name)} · ${esc(a.kind || "agent")} · ${esc(source.label)}">
+      return `<div class="agent-row is-mounted ${(isAlert && !repairing) ? "is-blocked" : ""}" onclick="openMountedDetail('${idAttr}')" title="${esc(name)} · ${esc(a.kind || "agent")} · ${esc(source.label)}">
         <div class="agent-row-top">
           <div class="agent-left">
             <div class="agent-avatar" style="background:${avatarBg}; color:${avatarFg};">驻</div>
@@ -5318,7 +5754,15 @@
         </div>
         <div class="agent-row-bottom">
           <div class="agent-sub">${esc(a.kind || "agent")} · ${esc(source.label)}${summary ? ` · ${esc(summary)}` : ""}</div>
+          ${repairing && repTid
+            ? `<div class="agent-actions" style="opacity:1; flex-shrink:0;">
+                <button type="button" class="btn xs sky" style="padding:1px 6px; font-size:10.5px;" onclick="event.stopPropagation(); jumpToFleetTask('${repTid}')">🤖 ${repTid}</button>
+              </div>`
+            : (isAlert ? `<div class="agent-actions" style="opacity:1; flex-shrink:0;">
+                <button type="button" class="btn xs primary" style="padding:1px 6px; font-size:10.5px; background:var(--coral); border-color:var(--coral);" onclick="event.stopPropagation(); openMountedRepairModal('${idAttr}')">处理异常</button>
+              </div>` : "")}
         </div>
+        ${(isAlert && !repairing && errText) ? `<div class="agent-alert-line" style="padding-left:34px;">⚠ ${esc(errText)}</div>` : ""}
       </div>`;
     }
 
@@ -5457,6 +5901,17 @@
           </div>`
         : "";
       const body = activeTab === "runs" ? mountedRunsHtml(runs) : mountedItemsHtml(items);
+      const idAttr = esc(encodeURIComponent(String(id || "")));
+      const stLower = String(agent.status || "").toLowerCase();
+      const isBuiltin = String(agent.source || "") === "builtin";
+      const needsRepair = MOUNTED_ALERT_STATUSES.has(stLower) || stLower === "offline" || agent.ttl_expired === true || Boolean(String(agent.last_error || "").trim());
+      const detailToolbar = id ? `<div class="m-detail-toolbar">
+          <button type="button" class="btn xs primary" style="${needsRepair ? "background:var(--coral); border-color:var(--coral);" : ""}" onclick="closeMountedDetail(); openMountedRepairModal('${idAttr}')">${needsRepair ? "🛠 处理异常 / AI 修复" : "🤖 AI 排查修复"}</button>
+          ${isBuiltin ? `<button type="button" class="btn xs" onclick="closeMountedDetail(); mountedEditAction('${idAttr}')">⚙ 修改配置</button>` : ""}
+          ${isBuiltin ? `<button type="button" class="btn xs" onclick="mountedRunAction('${idAttr}', false)">↻ 立即重试</button>` : ""}
+          ${needsRepair ? `<button type="button" class="btn xs" onclick="runMountedRepairAction('${idAttr}', 'clear_error')">✓ 清除异常状态</button>` : ""}
+          <button type="button" class="btn xs amber" onclick="runMountedRepairAction('${idAttr}', '${agent.enabled === false ? "enable" : "pause"}')">${agent.enabled === false ? "▶ 恢复启用" : "⏸ 暂停"}</button>
+        </div>` : "";
       return `<div class="m-detail-headline">
           <div style="min-width:0;">
             <div class="m-detail-title">${esc(name)}</div>
@@ -5467,6 +5922,7 @@
             <span class="m-status ${status.cls}">${esc(status.label)}</span>
           </div>
         </div>
+        ${detailToolbar}
         <div class="m-detail-summary">${esc(display.summary_text || agent.description || "暂无状态摘要")}</div>
         ${agent.last_error ? `<div class="m-alert-strip">${esc(agent.last_error)}</div>` : ""}
         ${display.action_hint ? `<div class="m-action-hint">${esc(display.action_hint)}</div>` : ""}
@@ -5512,6 +5968,26 @@ Content-Type: application/json
       return mountedAgentsFromState().find(a => String((a && (a.agent_id || a.id)) || "") === target) || null;
     }
 
+    function applyMountedSectionState() {
+      const sec = document.getElementById("mountedAgentsSection");
+      const toggleBtn = document.getElementById("mountedToggleBtn");
+      const chevBtn = document.getElementById("mountedChevronBtn");
+      if (sec) sec.classList.toggle("is-collapsed", mountedSectionCollapsed);
+      if (toggleBtn) toggleBtn.textContent = mountedSectionCollapsed ? "展开" : "收起";
+      if (chevBtn) chevBtn.setAttribute("aria-expanded", mountedSectionCollapsed ? "false" : "true");
+    }
+
+    function toggleMountedSection(forceState) {
+      mountedSectionCollapsed = typeof forceState === "boolean" ? forceState : !mountedSectionCollapsed;
+      try { localStorage.setItem("fleet_mounted_collapsed", mountedSectionCollapsed ? "1" : "0"); } catch (_) {}
+      applyMountedSectionState();
+    }
+
+    function openMountedAlertsFromHeader() {
+      if (mountedSectionCollapsed) toggleMountedSection(false);
+      setMountedFilter("alert");
+    }
+
     function setMountedFilter(filter) {
       mountedFilter = filter || "all";
       document.querySelectorAll(".mounted-filter").forEach(el => el.classList.toggle("active", el.dataset.mfilter === mountedFilter));
@@ -5519,14 +5995,32 @@ Content-Type: application/json
     }
 
     function renderMountedAgents() {
+      applyMountedSectionState();
       const grid = document.getElementById("mountedGrid");
       const badge = document.getElementById("mountedActiveBadge");
+      const alertBadge = document.getElementById("mountedAlertBadge");
       const banner = document.getElementById("mountedActionBanner");
       if (!grid) return;
       const all = mountedAgentsFromState();
       const searchEl = document.getElementById("mountedSearch");
       const filtered = filterMountedAgents(all, mountedFilter, searchEl ? searchEl.value : "");
       if (badge) badge.textContent = mountedActiveBadgeText(all);
+      if (alertBadge) {
+        const alertingAll = all.filter(a => a && a.is_active === true && MOUNTED_ALERT_STATUSES.has(String(a.status || "").toLowerCase()));
+        const unhandledCnt = alertingAll.filter(a => !isMountedBeingRepaired(String(a.agent_id || a.id || ""))).length;
+        const repairingCnt = alertingAll.length - unhandledCnt;
+        if (unhandledCnt > 0) {
+          alertBadge.classList.add("show");
+          alertBadge.classList.remove("is-repairing");
+          alertBadge.textContent = `⚠ ${unhandledCnt} 异常${repairingCnt > 0 ? ` · ${repairingCnt} 修复中` : ""}`;
+        } else if (repairingCnt > 0) {
+          alertBadge.classList.add("show", "is-repairing");
+          alertBadge.textContent = `🤖 ${repairingCnt} 修复中`;
+        } else {
+          alertBadge.classList.remove("show", "is-repairing");
+          alertBadge.textContent = "";
+        }
+      }
       const bannerHtml = mountedActionBannerHtml(all);
       if (banner) {
         banner.innerHTML = bannerHtml;
@@ -5675,6 +6169,245 @@ Content-Type: application/json
       try { id = decodeURIComponent(id); } catch (_) { /* keep raw */ }
       if (!id) return;
       openMountedRegisterModal("builtin", id);
+    }
+
+    function openMountedRepairModal(idEncoded) {
+      let id = String(idEncoded || "");
+      try { id = decodeURIComponent(id); } catch (_) { /* keep raw */ }
+      if (!id) return;
+      mountedRepairAgentId = id;
+      mountedRepairDetail = null;
+      mountedRepairBusy = false;
+      const modal = document.getElementById("mountedRepairModal");
+      if (modal) modal.classList.add("open");
+      renderMountedRepairModal();
+      loadMountedRepairDetail(id);
+    }
+
+    function closeMountedRepairModal() {
+      const modal = document.getElementById("mountedRepairModal");
+      if (modal) modal.classList.remove("open");
+      mountedRepairAgentId = "";
+      mountedRepairDetail = null;
+      mountedRepairBusy = false;
+    }
+
+    async function loadMountedRepairDetail(id) {
+      const target = String(id || "");
+      if (!target) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/mounted-agent/detail?id=${encodeURIComponent(target)}&items_limit=10&runs_limit=6`, { cache: "no-store" });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data && data.ok !== false && String(mountedRepairAgentId) === target) {
+          mountedRepairDetail = data;
+          renderMountedRepairModal();
+        }
+      } catch (_) {
+        /* keep state fallback */
+      }
+    }
+
+    function mountedDiagnoseHint(agent) {
+      const a = agent || {};
+      const st = String(a.status || "").toLowerCase();
+      const err = String(a.last_error || "").trim();
+      const disp = (a.display && typeof a.display === "object") ? a.display : {};
+      const hint = String(disp.action_hint || "").trim();
+      const isBuiltin = String(a.source || "") === "builtin";
+      const missingMatch = err.match(/缺少必填配置[:：]\s*(.+)$/);
+      if (missingMatch && isBuiltin) {
+        return `检测到内置调度器缺少必填配置项（${missingMatch[1].trim()}）：可点击下方「⚙ 修改配置」直接补齐 JSON 参数并重试，或直接点击「🤖 派发 AI 修复任务」让 Fleet AI 协助补齐并验证。`;
+      }
+      if (st === "auth_required") {
+        return hint || "检测到认证/授权失效：请完成对应 CLI/平台重新登录后点击「↻ 立即重试」，或派发 AI 修复任务排查授权状态。";
+      }
+      if (st === "offline" || a.ttl_expired) {
+        return "外部常驻 Agent 心跳已超时离线：可检查对应守护进程/脚本是否仍在运行，或派发 AI 修复任务定位重启；若已人工恢复可点击「✓ 清除异常状态」。";
+      }
+      if (hint) return hint;
+      if (err) {
+        return isBuiltin
+          ? "可先点击「⚙ 修改配置」核查参数或「↻ 立即重试」复现；若属于代码/环境/集成故障，直接派发 Fleet AI 修复任务自动排查并回归验证。"
+          : "外部挂载 Agent 上报了异常：可直接派发 Fleet AI 修复任务排查对应守护进程/代码，若问题已解决可点击「✓ 清除异常状态」。";
+      }
+      return "可快捷执行重试、修改配置、清除状态或派发 Fleet AI 任务进行巡检修复。";
+    }
+
+    function renderMountedRepairModal() {
+      const body = document.getElementById("mountedRepairBody");
+      const titleEl = document.getElementById("mountedRepairTitle");
+      if (!body || !mountedRepairAgentId) return;
+      const noteElPrev = document.getElementById("mRepairNote");
+      const repoElPrev = document.getElementById("mRepairRepo");
+      const prioElPrev = document.getElementById("mRepairPriority");
+      const preservedNote = noteElPrev ? noteElPrev.value : "";
+      const preservedRepo = repoElPrev ? repoElPrev.value : "";
+      const preservedPrio = prioElPrev ? prioElPrev.value : "1";
+
+      const agent = (mountedRepairDetail && mountedRepairDetail.agent) || mountedFindAgent(mountedRepairAgentId);
+      if (!agent) {
+        body.innerHTML = `<div class="m-error-box">未找到挂载 Agent：${esc(mountedRepairAgentId)}</div>`;
+        return;
+      }
+      const id = String(agent.agent_id || agent.id || mountedRepairAgentId);
+      const idAttr = esc(encodeURIComponent(id));
+      const name = String(agent.name || id);
+      if (titleEl) titleEl.textContent = `处理挂载 Agent 异常 — ${name}`;
+      const status = mountedStatusMeta(agent.status);
+      const source = mountedSourceMeta(agent.source);
+      const isBuiltin = String(agent.source || "") === "builtin";
+      const disp = (agent.display && typeof agent.display === "object") ? agent.display : {};
+      const errText = String(agent.last_error || "").trim();
+      const summaryText = String(disp.summary_text || "").trim();
+      const diagTip = mountedDiagnoseHint(agent);
+
+      const runs = Array.isArray(mountedRepairDetail?.runs) ? mountedRepairDetail.runs : [];
+      const latestBadRun = runs.find(r => r && (r.error || ["error", "failed", "auth_required", "degraded"].includes(String(r.status || "").toLowerCase())));
+      const items = Array.isArray(mountedRepairDetail?.recent_items) ? mountedRepairDetail.recent_items : [];
+      const latestBadItem = items.find(it => it && ["error", "fatal", "warn"].includes(String(it.level || "").toLowerCase()));
+
+      const repoNames = (state && Array.isArray(state.repos)) ? state.repos.map(r => r.name).filter(Boolean) : [];
+      let defaultRepo = preservedRepo;
+      if (!defaultRepo) {
+        if (isBuiltin && repoNames.includes("D-fleet")) defaultRepo = "D-fleet";
+        else if (isBuiltin && repoNames.includes("herdr-fleet")) defaultRepo = "herdr-fleet";
+        else defaultRepo = "CROSS";
+      }
+      const repoOptions = ["CROSS", ...repoNames.filter(n => n !== "CROSS")]
+        .map(n => `<option value="${esc(n)}" ${n === defaultRepo ? "selected" : ""}>${esc(n === "CROSS" ? "CROSS（自动跨仓识别）" : n)}</option>`)
+        .join("");
+
+      const rep = mountedRepairInfo(id);
+      const repTid = rep && rep.task_id ? normalizeLinkedTaskId(rep.task_id) : "";
+      const repActiveBanner = (rep && rep.is_repairing && repTid)
+        ? `<div class="m-repairing-strip">
+             <span>🤖 已有进行中的 AI 修复任务 <b>${repTid}</b>（${esc(STATUS_CN[rep.display_status] || rep.display_status || "执行中")}），顶部告警已自动隐藏；若 AI 处理阻塞或未消除异常将自动重新告警。</span>
+             <button type="button" class="btn xs sky" onclick="closeMountedRepairModal(); jumpToFleetTask('${repTid}')">跳转查看 ${repTid} ↗</button>
+           </div>`
+        : "";
+      const disAttr = mountedRepairBusy ? "disabled" : "";
+      body.innerHTML = `
+        <div class="m-detail-headline">
+          <div style="min-width:0;">
+            <div class="m-detail-title">${esc(name)}</div>
+            <div class="m-detail-meta">ID ${esc(id)} · ${esc(agent.kind || "agent")} · ${esc(mountedHeartbeatText(agent))}</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <span class="m-source ${source.cls}">${esc(source.label)}</span>
+            <span class="m-status ${status.cls}">${esc(status.label)}</span>
+          </div>
+        </div>
+        ${repActiveBanner}
+
+        <div class="m-repair-section">
+          <div class="m-repair-section-title">1. 异常诊断现场</div>
+          ${errText
+            ? `<div class="m-repair-diag-box">${esc(errText)}</div>`
+            : `<div class="m-detail-summary">${esc(summaryText || "当前无显式报错文本")}</div>`}
+          <div class="m-repair-tip">💡 ${esc(diagTip)}</div>
+          ${latestBadRun ? `<div style="font-size:11.5px; color:var(--ink-2); font-family:var(--mono);">最近失败运行 [${esc(fmtMountedTime(latestBadRun.started_at || latestBadRun.finished_at))}]：${esc(latestBadRun.error || latestBadRun.summary || latestBadRun.status)}</div>` : ""}
+          ${(!latestBadRun && latestBadItem) ? `<div style="font-size:11.5px; color:var(--ink-2);">最近告警事件 [${esc(fmtMountedTime(latestBadItem.timestamp))}]：${esc(latestBadItem.title || "")}${latestBadItem.summary ? ` — ${esc(latestBadItem.summary)}` : ""}</div>` : ""}
+        </div>
+
+        <div class="m-repair-section">
+          <div class="m-repair-section-title">2. 快捷处置（立即生效）</div>
+          <div class="m-repair-actions">
+            ${isBuiltin ? `<button type="button" class="btn xs primary" ${disAttr} onclick="closeMountedRepairModal(); mountedEditAction('${idAttr}')">⚙ 修改配置</button>` : ""}
+            ${isBuiltin ? `<button type="button" class="btn xs" ${disAttr} onclick="runMountedRepairAction('${idAttr}', 'retry')">↻ 立即重试执行</button>` : ""}
+            <button type="button" class="btn xs" ${disAttr} onclick="runMountedRepairAction('${idAttr}', 'clear_error')" title="重置异常状态与报错文本，等待下次运行或心跳上报">✓ 清除异常状态</button>
+            <button type="button" class="btn xs amber" ${disAttr} onclick="runMountedRepairAction('${idAttr}', '${agent.enabled === false ? "enable" : "pause"}')">${agent.enabled === false ? "▶ 恢复启用" : "⏸ 暂停此 Agent"}</button>
+            <button type="button" class="btn xs ghost" ${disAttr} onclick="closeMountedRepairModal(); openMountedDetail('${idAttr}')">查看完整详情</button>
+          </div>
+        </div>
+
+        <div class="m-repair-section">
+          <div class="m-repair-section-title">
+            <span>3. 🤖 派发 Fleet AI 诊断修复任务</span>
+            <span style="font-size:11px; font-weight:500; color:var(--ink-3);">自动打包报错、脱敏配置、失败记录与验收步骤</span>
+          </div>
+          <textarea id="mRepairNote" class="textarea" rows="3" placeholder="可选：补充背景说明、飞书多维表格链接/配置参数、或你希望 AI 怎么修（留空则由 AI 自动全量排查修复）...">${esc(preservedNote)}</textarea>
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; justify-content:space-between;">
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <label style="font-size:11.5px; color:var(--ink-3); display:flex; align-items:center; gap:5px;">
+                仓库
+                <select id="mRepairRepo" class="select" style="height:30px; padding:0 8px; font-size:12px;">${repoOptions}</select>
+              </label>
+              <label style="font-size:11.5px; color:var(--ink-3); display:flex; align-items:center; gap:5px;">
+                优先级
+                <select id="mRepairPriority" class="select" style="height:30px; padding:0 8px; font-size:12px;">
+                  <option value="0" ${preservedPrio === "0" ? "selected" : ""}>P0 紧急</option>
+                  <option value="1" ${preservedPrio === "1" ? "selected" : ""}>P1 高</option>
+                  <option value="2" ${preservedPrio === "2" ? "selected" : ""}>P2 普通</option>
+                </select>
+              </label>
+            </div>
+            <button type="button" class="btn primary" ${disAttr} onclick="submitMountedAiRepair('${idAttr}')">🤖 一键派发 AI 修复任务</button>
+          </div>
+        </div>
+      `;
+    }
+
+    async function runMountedRepairAction(idEncoded, action) {
+      let id = String(idEncoded || "");
+      try { id = decodeURIComponent(id); } catch (_) { /* keep raw */ }
+      if (!id || mountedRepairBusy) return;
+      mountedRepairBusy = true;
+      renderMountedRepairModal();
+      try {
+        const res = await apiPost("/api/mounted-agent/repair", { agent_id: id, action });
+        if (res && res.ok === false) throw new Error(res.error || "操作失败");
+        if (action === "retry") {
+          const runSt = String(res.run?.status || res.agent?.status || "");
+          showToast(runSt === "error" || runSt === "auth_required"
+            ? `已重试 ${id}，仍有异常：${res.run?.error || res.agent?.last_error || runSt}`
+            : `已重试 ${id}，当前状态：${mountedStatusMeta(res.agent?.status || runSt).label}`);
+        } else if (action === "clear_error") {
+          showToast(`已清除挂载 Agent ${id} 的异常状态`);
+        } else if (action === "pause") {
+          showToast(`已暂停挂载 Agent ${id}`);
+        } else if (action === "enable") {
+          showToast(`已恢复启用挂载 Agent ${id}`);
+        }
+        await fetchState(true);
+        if (String(mountedRepairAgentId) === id) await loadMountedRepairDetail(id);
+        if (String(mountedDetailAgentId) === id) await loadMountedDetail(id);
+      } catch (e) {
+        showToast(`处理失败：${e.message}`);
+      } finally {
+        mountedRepairBusy = false;
+        if (String(mountedRepairAgentId) === id) renderMountedRepairModal();
+      }
+    }
+
+    async function submitMountedAiRepair(idEncoded) {
+      let id = String(idEncoded || "");
+      try { id = decodeURIComponent(id); } catch (_) { /* keep raw */ }
+      if (!id || mountedRepairBusy) return;
+      const note = String(document.getElementById("mRepairNote")?.value || "").trim();
+      const repo = String(document.getElementById("mRepairRepo")?.value || "").trim();
+      const priority = Number(document.getElementById("mRepairPriority")?.value || 1);
+      mountedRepairBusy = true;
+      renderMountedRepairModal();
+      try {
+        const res = await apiPost("/api/mounted-agent/repair", {
+          agent_id: id,
+          action: "ai_task",
+          note,
+          repo,
+          priority,
+        });
+        if (res && res.ok === false) throw new Error(res.error || "派发失败");
+        const tid = String(res.task_id || res.task?.id || "");
+        showToast(`已为 ${id} 派发 AI 修复任务 ${tid}，正在自动拆解执行`);
+        closeMountedRepairModal();
+        switchTab("overview");
+        if (tid) expandedTasks.add(tid);
+        await fetchState(true);
+      } catch (e) {
+        showToast(`派发修复任务失败：${e.message}`);
+        mountedRepairBusy = false;
+        if (String(mountedRepairAgentId) === id) renderMountedRepairModal();
+      }
     }
 
     async function mountedRemoveAction(idEncoded) {
@@ -7969,6 +8702,7 @@ Content-Type: application/json
     bindDropzone("submit");
     bindDropzone("send");
     bindDropzone("followup");
+    applyMountedSectionState();
     fetchState();
   </script>
 </body>

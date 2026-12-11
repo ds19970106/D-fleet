@@ -1351,6 +1351,438 @@ def remove_mounted_agent(db: FleetDB, agent_id: str) -> bool:
     return False
 
 
+def clear_mounted_agent_error(
+    db: FleetDB,
+    agent_id: str,
+    *,
+    summary: str = "",
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Reset error/auth_required/degraded state for either an external mounted agent or builtin poller."""
+    _safe_ensure_builtin_pollers_registered()
+    aid = normalize_mounted_agent_id(agent_id)
+    now = _coerce_utc(now_dt)
+    now_iso = _format_utc(now)
+    clean_summary = _truncate_text(redact_mounted_text(str(summary or "")).strip(), MAX_SUMMARY_LEN)
+
+    ext = db.get_mounted_agent(aid)
+    if ext is not None:
+        enabled = bool(ext.get("enabled", True))
+        target_status = "online" if enabled else "paused"
+        prev_display = copy.deepcopy(ext.get("display") if isinstance(ext.get("display"), dict) else {})
+        prev_display["action_hint"] = ""
+        if clean_summary:
+            prev_display["summary_text"] = clean_summary
+        elif str(prev_display.get("summary_text") or "").strip() == str(ext.get("last_error") or "").strip():
+            prev_display["summary_text"] = "异常已清除，等待下次状态上报"
+        runtime_fields: dict[str, Any] = {
+            "status": target_status,
+            "last_error": "",
+        }
+        if enabled:
+            runtime_fields["last_heartbeat_at"] = now_iso
+        commit_res = db.commit_mounted_agent_report(
+            aid,
+            runtime_fields=runtime_fields,
+            display=prev_display,
+        )
+        db.add_event(
+            "mounted_error_cleared",
+            f"已清除外部挂载 Agent {aid} 的异常状态（状态恢复为 {target_status}）",
+        )
+        return _project_external_agent(
+            commit_res["agent"],
+            commit_res["items"],
+            now_dt=now,
+            preview_items_limit=5,
+        )
+
+    poller = db.get_poller(aid)
+    if poller is not None:
+        enabled = bool(poller.get("enabled", True))
+        target_status = "idle" if enabled else "paused"
+        updated = db.update_poller_runtime(aid, status=target_status, last_error="")
+        if updated is None:
+            raise LookupError(f"Mounted agent not found: {agent_id}")
+        db.add_event(
+            "mounted_error_cleared",
+            f"已清除内置挂载 Agent {aid} 的异常状态（状态恢复为 {target_status}）",
+        )
+        counts = db.get_poller_finding_counts().get(aid) or {}
+        findings = db.list_poller_findings(aid, limit=5)
+        agent_dict, _ = _project_builtin_poller(
+            updated,
+            counts,
+            findings,
+            now_dt=now,
+            preview_items_limit=5,
+        )
+        return agent_dict
+
+    raise LookupError(f"Mounted agent not found: {agent_id}")
+
+
+def set_mounted_agent_enabled(
+    db: FleetDB,
+    agent_id: str,
+    enabled: bool,
+    *,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Pause or resume either an external mounted agent or a builtin poller."""
+    _safe_ensure_builtin_pollers_registered()
+    aid = normalize_mounted_agent_id(agent_id)
+    now = _coerce_utc(now_dt)
+    now_iso = _format_utc(now)
+    want_enabled = bool(enabled)
+
+    ext = db.get_mounted_agent(aid)
+    if ext is not None:
+        runtime_fields: dict[str, Any] = {
+            "enabled": want_enabled,
+            "status": "online" if want_enabled else "paused",
+        }
+        if want_enabled:
+            runtime_fields["last_heartbeat_at"] = now_iso
+        commit_res = db.commit_mounted_agent_report(aid, runtime_fields=runtime_fields)
+        db.add_event(
+            "mounted_toggled",
+            f"外部挂载 Agent {aid} 已{'恢复启用' if want_enabled else '暂停'}",
+        )
+        return _project_external_agent(
+            commit_res["agent"],
+            commit_res["items"],
+            now_dt=now,
+            preview_items_limit=5,
+        )
+
+    poller = db.get_poller(aid)
+    if poller is not None:
+        updated = db.set_poller_enabled(aid, want_enabled)
+        if updated is None:
+            raise LookupError(f"Mounted agent not found: {agent_id}")
+        db.add_event(
+            "mounted_toggled",
+            f"内置挂载 Agent {aid} 已{'启动' if want_enabled else '暂停'}",
+        )
+        counts = db.get_poller_finding_counts().get(aid) or {}
+        findings = db.list_poller_findings(aid, limit=5)
+        agent_dict, _ = _project_builtin_poller(
+            updated,
+            counts,
+            findings,
+            now_dt=now,
+            preview_items_limit=5,
+        )
+        return agent_dict
+
+    raise LookupError(f"Mounted agent not found: {agent_id}")
+
+
+def build_mounted_repair_task_spec(
+    db: FleetDB,
+    agent_id: str,
+    *,
+    note: str = "",
+    repo: str = "",
+    priority: int | str = 1,
+    available_repos: list[str] | None = None,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Build a redacted diagnostic Fleet repair task specification for a mounted agent anomaly."""
+    _safe_ensure_builtin_pollers_registered()
+    aid = normalize_mounted_agent_id(agent_id)
+    detail = build_mounted_agent_detail_payload(
+        db,
+        aid,
+        now_dt=now_dt,
+        items_limit=20,
+        runs_limit=10,
+    )
+    if detail is None:
+        raise LookupError(f"Mounted agent not found: {agent_id}")
+
+    agent = detail["agent"]
+    display = agent.get("display") if isinstance(agent.get("display"), dict) else {}
+    source = str(agent.get("source") or "external")
+    kind = str(agent.get("kind") or "agent")
+    name = str(agent.get("name") or aid)
+    status = str(agent.get("status") or "unknown")
+    last_error = redact_mounted_text(str(agent.get("last_error") or "")).strip()
+    summary_text = redact_mounted_text(str(display.get("summary_text") or "")).strip()
+    action_hint = redact_mounted_text(str(display.get("action_hint") or "")).strip()
+    user_note = redact_mounted_text(str(note or "")).strip()
+
+    config_block = ""
+    if source == "builtin":
+        raw_poller = db.get_poller(aid) or {}
+        raw_cfg = raw_poller.get("config") if isinstance(raw_poller.get("config"), dict) else {}
+        safe_cfg = redact_mounted_data(raw_cfg)
+        config_block = json.dumps(safe_cfg, ensure_ascii=False, indent=2)
+
+    runs = list(detail.get("runs") or [])
+    failed_runs = [r for r in runs if str(r.get("status") or "").lower() in ("error", "auth_required", "failed", "degraded") or r.get("error")]
+    selected_runs = (failed_runs or runs)[:5]
+    run_lines: list[str] = []
+    for r in selected_runs:
+        ts = str(r.get("started_at") or r.get("finished_at") or "")
+        st = str(r.get("status") or "")
+        err = redact_mounted_text(str(r.get("error") or "")).strip()
+        summ = redact_mounted_text(str(r.get("summary") or "")).strip()
+        line = f"- [{ts}] status={st}"
+        if summ:
+            line += f" | summary: {summ[:240]}"
+        if err:
+            line += f" | error: {err[:360]}"
+        run_lines.append(line)
+
+    recent_items = list(detail.get("recent_items") or [])
+    err_items = [it for it in recent_items if str(it.get("level") or "").lower() in ("error", "fatal", "warn")]
+    selected_items = (err_items or recent_items)[:8]
+    item_lines: list[str] = []
+    for it in selected_items:
+        ts = str(it.get("timestamp") or "")
+        lvl = str(it.get("level") or "info")
+        ttl = redact_mounted_text(str(it.get("title") or it.get("id") or "item")).strip()
+        summ = redact_mounted_text(str(it.get("summary") or "")).strip()
+        line = f"- [{lvl.upper()} {ts}] {ttl}"
+        if summ:
+            line += f": {summ[:240]}"
+        item_lines.append(line)
+
+    repos_set = set(available_repos or [])
+    chosen_repo = str(repo or "").strip()
+    if not chosen_repo:
+        if source == "builtin":
+            if "D-fleet" in repos_set:
+                chosen_repo = "D-fleet"
+            elif "herdr-fleet" in repos_set:
+                chosen_repo = "herdr-fleet"
+            else:
+                chosen_repo = "CROSS"
+        else:
+            chosen_repo = "CROSS"
+
+    raw_prio = str(priority if priority is not None else 1).strip().upper()
+    if raw_prio.startswith("P") and raw_prio[1:].isdigit():
+        raw_prio = raw_prio[1:]
+    try:
+        eff_priority = max(0, min(3, int(raw_prio)))
+    except ValueError:
+        eff_priority = 1
+    title = f"修复挂载 Agent 异常：{name} ({aid})"
+    sections: list[str] = [
+        f"针对当前异常的挂载 Agent `{aid}`（{name}）执行根因排查与闭环修复：",
+        "",
+        "## 1. 挂载 Agent 基础信息",
+        f"- Agent ID: `{aid}`",
+        f"- 名称: {name}",
+        f"- 类型 (kind): `{kind}` | 来源 (source): `{source}` | 启用: `{bool(agent.get('enabled', True))}`",
+        f"- 当前状态: `{status}`（raw_status=`{agent.get('raw_status')}`，ttl_expired=`{bool(agent.get('ttl_expired'))}`）",
+    ]
+    if agent.get("interval_sec"):
+        sections.append(f"- 轮询周期: {agent.get('interval_sec')}s | 最近执行: {agent.get('last_run_at') or '无'}")
+    if agent.get("last_heartbeat_at"):
+        sections.append(f"- 最近心跳: {agent.get('last_heartbeat_at')} | TTL: {agent.get('heartbeat_ttl_sec')}s")
+
+    sections.extend([
+        "",
+        "## 2. 当前报错与提示",
+        f"- 最新报错 (`last_error`): {last_error or '（无显式 last_error）'}",
+        f"- 状态摘要 (`summary_text`): {summary_text or '（无）'}",
+    ])
+    if action_hint:
+        sections.append(f"- 操作提示 (`action_hint`): {action_hint}")
+
+    if config_block:
+        sections.extend([
+            "",
+            "## 3. 当前脱敏配置（内置调度器）",
+            "```json",
+            config_block,
+            "```",
+        ])
+
+    if run_lines:
+        sections.extend([
+            "",
+            "## 4. 最近执行记录（失败优先）",
+            *run_lines,
+        ])
+
+    if item_lines:
+        sections.extend([
+            "",
+            "## 5. 最近活动流 / 告警事件",
+            *item_lines,
+        ])
+
+    if user_note:
+        sections.extend([
+            "",
+            "## 6. 用户补充说明",
+            user_note,
+        ])
+
+    if source == "builtin":
+        verify_steps = (
+            f"1. 定位报错根因（缺失必填配置、外部 CLI/飞书认证过期、或内置轮询代码逻辑/解析缺陷）；\n"
+            f"2. 若为配置缺失或配置错误，先检查现有环境/上下文与 `herdr-fleet poller detail {aid}` 补齐或修复配置；若需用户提供无法自动推断的外部 ID/凭据或交互授权，一次性明确列出后报 `blocked` 等待用户输入；\n"
+            f"3. 若为代码缺陷，完成最小精准修复并补充单元测试回归验证；\n"
+            f"4. 修复后运行 `herdr-fleet poller run {aid}`（必要时先 `--dry-run`），确认该挂载 Agent 状态恢复正常（不再为 `error`/`auth_required`/`degraded`）并汇报验证结果。"
+        )
+    else:
+        verify_steps = (
+            f"1. 排查外部挂载 Agent `{aid}`（kind=`{kind}`）对应的本地进程、配置、日志、认证状态或心跳上报逻辑；\n"
+            f"2. 修复代码/配置/守护进程异常，恢复正常心跳与 `POST /api/mounted-agent/heartbeat` 或 `report` 上报；若确实需要用户提供外部凭据或交互授权，一次性明确列出后报 `blocked`；\n"
+            f"3. 验证 `herdr-fleet mounted detail {aid}` 显示状态已恢复健康（非 `error`/`auth_required`/`degraded`/`offline`），并汇报根因与修复证据。"
+        )
+
+    sections.extend([
+        "",
+        "## 验收与修复要求",
+        verify_steps,
+    ])
+
+    return {
+        "agent_id": aid,
+        "agent": agent,
+        "title": title,
+        "description": "\n".join(sections),
+        "repo": chosen_repo,
+        "priority": eff_priority,
+    }
+
+
+_REPAIR_TITLE_AGENT_RE = re.compile(
+    r"^修复挂载\s*Agent\s*异常[:：].*\(([a-z0-9][a-z0-9._-]{0,79})\)\s*$",
+    re.IGNORECASE,
+)
+_REPAIR_DESC_AGENT_RE = re.compile(
+    r"针对当前异常的挂载\s*Agent\s*`([a-z0-9][a-z0-9._-]{0,79})`",
+    re.IGNORECASE,
+)
+_REPAIR_EVENT_AGENT_RE = re.compile(
+    r"已为异常挂载\s*Agent\s+([a-z0-9][a-z0-9._-]{0,79})\s+派发\s*AI\s*修复任务",
+    re.IGNORECASE,
+)
+_ACTIVE_REPAIR_STATUSES = frozenset({"pending", "queued", "ready", "planning", "running", "verifying"})
+_BAD_REPAIR_DISPLAY_STATUSES = frozenset(
+    {
+        "blocked",
+        "failed",
+        "paused",
+        "cancelled",
+        "done",
+        "archived",
+        "archiving",
+        "deleting",
+        "planning_need_input",
+        "followup_blocked",
+        "merge_push_blocked",
+    }
+)
+
+
+def _task_numeric_sort_key(task: dict[str, Any]) -> tuple[int, str]:
+    tid = str(task.get("id") or "")
+    m = re.match(r"^[Tt](\d+)$", tid)
+    num = int(m.group(1)) if m else 0
+    return (num, str(task.get("created_at") or ""))
+
+
+def _classify_repair_task(task: dict[str, Any]) -> tuple[bool, str]:
+    """Return (is_repairing, state_slug) for a Fleet task repairing a mounted agent."""
+    status = str(task.get("status") or "").strip().lower()
+    display_status = str(task.get("display_status") or status).strip().lower()
+    counts = task.get("counts") if isinstance(task.get("counts"), dict) else {}
+    blocked_cnt = int(counts.get("blocked") or 0) + int(task.get("blocked_agents") or 0)
+    failed_cnt = int(counts.get("failed") or 0)
+    has_planner_alert = bool(task.get("planner_alert"))
+
+    if (
+        status in _ACTIVE_REPAIR_STATUSES
+        and display_status not in _BAD_REPAIR_DISPLAY_STATUSES
+        and blocked_cnt == 0
+        and failed_cnt == 0
+        and not has_planner_alert
+    ):
+        return True, "repairing"
+    if status in ("blocked", "failed") or blocked_cnt > 0 or failed_cnt > 0 or has_planner_alert or display_status in (
+        "blocked",
+        "failed",
+        "planning_need_input",
+        "followup_blocked",
+        "merge_push_blocked",
+    ):
+        return False, "failed_or_blocked"
+    if status in ("done", "archived", "archiving"):
+        return False, "finished"
+    return False, status or "inactive"
+
+
+def find_mounted_repair_tasks(
+    tasks: list[dict[str, Any]],
+    *,
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Map mounted agent_id -> latest AI repair task info (with `is_repairing` suppression flag)."""
+    task_by_id: dict[str, dict[str, Any]] = {}
+    candidates: dict[str, list[dict[str, Any]]] = {}
+
+    for t in tasks or []:
+        if not isinstance(t, dict):
+            continue
+        tid = str(t.get("id") or "").strip()
+        if not tid:
+            continue
+        task_by_id[tid] = t
+        title = str(t.get("title") or "").strip()
+        desc = str(t.get("description") or "")
+        m = _REPAIR_TITLE_AGENT_RE.match(title) or _REPAIR_DESC_AGENT_RE.search(desc)
+        if m:
+            aid = m.group(1).strip().lower()
+            candidates.setdefault(aid, []).append(t)
+
+    for ev in events or []:
+        if not isinstance(ev, dict) or ev.get("kind") != "mounted_repair_dispatched":
+            continue
+        tid = str(ev.get("task_id") or "").strip()
+        if not tid or tid not in task_by_id:
+            continue
+        m = _REPAIR_EVENT_AGENT_RE.search(str(ev.get("message") or ""))
+        if not m:
+            continue
+        aid = m.group(1).strip().lower()
+        t = task_by_id[tid]
+        bucket = candidates.setdefault(aid, [])
+        if all(str(existing.get("id") or "") != tid for existing in bucket):
+            bucket.append(t)
+
+    result: dict[str, dict[str, Any]] = {}
+    for aid, t_list in candidates.items():
+        # Sort newest first; prefer an actively repairing task if one exists.
+        ranked = sorted(
+            t_list,
+            key=lambda x: (1 if _classify_repair_task(x)[0] else 0, *_task_numeric_sort_key(x)),
+            reverse=True,
+        )
+        chosen = ranked[0]
+        is_repairing, repair_state = _classify_repair_task(chosen)
+        result[aid] = {
+            "agent_id": aid,
+            "task_id": str(chosen.get("id") or ""),
+            "title": str(chosen.get("title") or ""),
+            "status": str(chosen.get("status") or ""),
+            "display_status": str(chosen.get("display_status") or chosen.get("status") or ""),
+            "is_repairing": is_repairing,
+            "repair_state": repair_state,
+            "created_at": str(chosen.get("created_at") or ""),
+            "updated_at": str(chosen.get("updated_at") or ""),
+        }
+    return result
+
+
 def _agent_sort_key(agent: dict[str, Any]) -> tuple[int, int, str, str]:
     is_active = bool(agent.get("is_active"))
     status = str(agent.get("status") or "").strip().lower()

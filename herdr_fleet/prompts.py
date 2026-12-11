@@ -161,7 +161,8 @@ def build_task_intake_prompt(
 
 请按以下步骤处理：
 1. 严格阅读上方「全局与模块纲领上下文」、附件（如有）以及目标仓库 `AGENTS.md` 和相关源码，确定最小可验证、范围边界清晰的并行拆分方案。
-2. 把拆分好的 DAG 计划 JSON 写入 `{plan_file}`（每项明确 `modules`、`scope_summary`、`write_scope`、`depends_on`、`acceptance_tier`、`qa_mode`、`profile`、`prompt`、`verify_cmd`；`acceptance_tier` 取值 `unit` 或 `task_acceptance`（强制实盘收口）；`qa_mode` 取值 `pre_impl`（默认）/`post_design`/`none`，`test_cases` 一般留空由独立资深 QA Agent 设计）。
+2. 把拆分好的 DAG 计划 JSON 写入 `{plan_file}`（每项明确 `modules`、`scope_summary`、`write_scope`、`depends_on`、`acceptance_tier`、`qa_mode`、`profile`、`prompt`、`verify_cmd`；`acceptance_tier` 取值 `unit` 或 `task_acceptance`（强制实盘收口）；`qa_mode` 取值 `pre_impl`（默认）/`post_design`/`none`，`test_cases` 留空由独立资深 QA Agent 设计）。
+   - **任务书精简硬规则**（`plan apply` 机械校验）：每条 `prompt` 目标 800–2,000 字、硬上限 3,000 字，仅写「目标 + 契约边界 + 关键不变量 + `path:symbol` 指针」；**禁写函数体伪代码、禁抄源码已有常量清单、禁复述系统/纲领红线、禁同篇/跨子任务重复粘贴**；多目标拆子任务，确有不可压缩大段 Schema/协议表则落盘 `{task_refs_dir}/<id>_spec.md` 仅留路径指针。
 3. 执行：
    `herdr-fleet plan apply {task['id']} {plan_file}`
    `herdr-fleet dispatch --task {task['id']}`
@@ -269,9 +270,10 @@ def build_planner_prompt(
 ## 拆解规则
 1. 先读涉及仓库的 `AGENTS.md`、附件与关键源码；如依赖前序任务文档，先 `herdr-fleet snapshot-ref {task['id']} <旧任务ID或路径>` 复制到专属 `refs/` 再引用。
 2. 遵循「串行契约底座 → 写集 100% 正交并行实现 → 串行任务级集成验收（标 `acceptance_tier: "task_acceptance"`）」拆分；工程方案自主收敛，禁抛「方案选择题」；严守上方纲领职责边界。
-3. 专注拆解与契约边界，**不自行堆砌 `test_cases`**（留空由独立资深 QA Agent 基于源码设计）；每项明确 `modules`、`scope_summary`、`write_scope`（同仓并行零重叠）、`acceptance_tier`（`unit`/`task_acceptance`）与 `qa_mode`（`pre_impl` 编码前出题 / `post_design` 纯设计文档实码对抗审计 / `none`）。
+3. 专注拆解与契约边界，**不自行堆砌 `test_cases`**（留空由独立资深 QA Agent 基于源码设计）；每项明确 `modules`、`scope_summary`（≤260 字）、`write_scope`（同仓并行零重叠）、`acceptance_tier`（`unit`/`task_acceptance`）与 `qa_mode`（`pre_impl` 编码前出题 / `post_design` 纯设计文档实码对抗审计 / `none`）。
+4. **任务书精简四段式（`plan apply` 硬门禁）**：每条 `prompt` 目标 800–2,000 字（硬上限 **3,000 字**），只写「目标(1-2句) + 对外契约/边界 + 关键不变量/禁区 + 必读 `path:symbol` 指针」；**禁写函数体 `if/else` 伪代码、禁抄源码已有常量/正则清单、禁复述系统简报与全局纲领红线、禁同篇反复复读或跨子任务复制粘贴**；多目标请拆子任务，确有不可压缩的大段 Schema/协议表请落盘 `{task_refs_dir}/<id>_spec.md` 后在 `prompt` 仅留路径指针。
 {_format_routing_rules(cfg)}
-4. 写入 `{plan_file}` 并执行：
+5. 写入 `{plan_file}` 并执行：
 {_format_plan_json_example(cfg)}
 ```bash
 python3 -m json.tool {plan_file} > /dev/null
@@ -959,7 +961,8 @@ herdr-fleet qa-publish {target} --file {out_file} --summary "QA 用例设计：�
 请先完整阅读各目标仓库的真实源码、配置、协议与各子任务技术方案，再按 `qa-test-framework` 5 步分析法（锁定用户旅程/系统不变量 → 画跨边界风险热力图 → 分层锁定真实度 → 6 维正交覆盖 → 反作弊与可复核物证）设计用例：
 1. **底层单元/模块子任务**：聚焦 `L1/L2` 局部不变量、边界与异常恢复，不强行堆砌重型 E2E。
 2. **任务级收口 Integrator 子任务**：强制匹配真实用户感知旅程，按影响面达到 `L3/L4/L5` 门禁（UI/画面/交互必须 `L4` 真渲染截图核验，后端主链路至少 `L3`）。
-3. 为**每个目标子任务设计 2~6 条**反作弊高标准用例，字段必须含 `id`、`title`、`scenario`、`expected`、`kind`、`fidelity`（`L0`–`L5`）、`dimension`（`happy`/`state`/`boundary`/`fault`/`lifecycle`/`ux_sec`）、`mocks`；至少覆盖主路径 + 1 条关键边界/异常恢复，且 `mocks` 严禁抹掉本用例要证伪的风险。
+3. 为**每个目标子任务设计 2~6 条**（硬上限 10 条、单子任务总长 ≤ 3,000 字）反作弊高标准用例，字段必须含 `id`、`title`、`scenario`、`expected`、`kind`、`fidelity`（`L0`–`L5`）、`dimension`（`happy`/`state`/`boundary`/`fault`/`lifecycle`/`ux_sec`）、`mocks`；至少覆盖主路径 + 1 条关键边界/异常恢复，且 `mocks` 严禁抹掉本用例要证伪的风险。
+   - **紧凑用例硬门禁（`qa-publish` 校验）**：每条 `scenario` / `expected` 控制在 **≤ 180 字**（硬上限 200 字），用紧凑断言表达、勿复述 prompt 原文；`mocks` 仅填短标签（如 `["none"]` / `["node_vm_render"]`，单条 ≤ 80 字，禁写长段解释）。
 4. 用例必须可执行、断言可复核：优先断言最终业务状态、持久数据/跨端一致性与用户可见反馈；禁止只断言「未崩溃/接口 200」或依赖内部状态篡改跳步。
 5. **P0 一票否决红线（任务级实盘）**：对 `acceptance_tier: task_acceptance` / Integrator 收口节点，用例必须以真实进程/容器/客户端/协议全链路实盘运行，且 `fidelity` 不得低于目标详情中系统判定的最低真实度；**严禁在用例 `mocks` 或 `scenario` 中用 Mock、Stub、FakeRuntime、回环桩或手写理想 JSON 替代核心组件**——仅允许对不可逆外部生产写副作用做隔离并以 `external_write_isolation:...` 显式标注。`herdr-fleet qa-publish` 存在结构化硬门禁，会自动拦截违规模拟用例。对底层 `unit` 节点则聚焦局部不变量与 `L1/L2`，不强凑重型 E2E。若客观缺少必要实盘环境/凭证/镜像，严禁臆造或降级放行，必须上报 blocked（`herdr-fleet qa-block`）索要环境。
 
