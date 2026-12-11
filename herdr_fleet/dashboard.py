@@ -13,6 +13,7 @@ from typing import Any
 from .config import FleetConfig
 from .db import FleetDB
 from .herdr_client import HerdrClient
+from .mounted_agents import project_active_mounted_for_fleet
 from .orchestrator import FleetView, dispatch_ready, sync_with_herdr
 
 
@@ -62,6 +63,102 @@ def _format_cooldown_duration(rem_sec: int) -> str:
     return f"{int(math.ceil(rem_sec / 60.0))}m"
 
 
+_AGENT_ROLE_LABELS: dict[str, str] = {
+    "planner": "PLAN",
+    "worker": "WORK",
+    "qa": "QA",
+    "followup": "FW",
+    "merge_push": "MP",
+    "test_review": "TR",
+    "coordinator": "COORD",
+}
+
+
+def _agent_role_label(role: Any) -> str:
+    """Short, fixed-width role tag so operators can tell Planner/QA/Worker apart at a glance."""
+    key = str(role or "").strip().lower()
+    if not key:
+        return "-"
+    if key in _AGENT_ROLE_LABELS:
+        return _AGENT_ROLE_LABELS[key]
+    return key.upper()[:5]
+
+
+def _is_qa_subtask(sub: dict[str, Any]) -> bool:
+    """Independent QA helper nodes use qa_* kinds (qa_design, qa_audit, ...)."""
+    return str(sub.get("subtask_kind") or "").strip().lower().startswith("qa_")
+
+
+def _qa_case_progress(sub: dict[str, Any]) -> tuple[int, int]:
+    """Return (passed, total) test-case counts for a subtask's QA contract."""
+    cases = sub.get("test_cases")
+    if not isinstance(cases, list):
+        return (0, 0)
+    total = len(cases)
+    passed = sum(
+        1
+        for tc in cases
+        if isinstance(tc, dict) and str(tc.get("status") or "").strip().lower() == "pass"
+    )
+    return (passed, total)
+
+
+def _qa_badge(sub: dict[str, Any]) -> str:
+    """Render `QA:ready 3/3`-style badge; empty qa_status stays silent for legacy rows."""
+    status = str(sub.get("qa_status") or "").strip()
+    if not status:
+        return ""
+    badge = f"QA:{status}"
+    passed, total = _qa_case_progress(sub)
+    if total:
+        badge += f" {passed}/{total}"
+    return badge
+
+
+def _task_active_qa(view: FleetView, task: dict[str, Any]) -> int:
+    """Prefer orchestrator-provided counts['active_qa']; derive from live QA agents when absent."""
+    counts = task.get("counts") or {}
+    raw = counts.get("active_qa") if isinstance(counts, dict) else None
+    if raw is not None:
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            pass
+    task_id = str(task.get("id") or "")
+    derived = 0
+    for agent in getattr(view, "agents", None) or []:
+        if str(agent.get("role") or "").strip().lower() != "qa":
+            continue
+        if str(agent.get("task_id") or "") != task_id:
+            continue
+        if str(agent.get("display_status") or "") == "completed":
+            continue
+        derived += 1
+    if derived:
+        return derived
+    subtasks = task.get("subtasks")
+    if isinstance(subtasks, list):
+        return sum(
+            1
+            for sub in subtasks
+            if _is_qa_subtask(sub) and str(sub.get("status") or "") in ("running", "verifying")
+        )
+    return 0
+
+
+def _total_active_qa(view: FleetView) -> int:
+    tasks = getattr(view, "tasks", None) or []
+    total = sum(_task_active_qa(view, t) for t in tasks)
+    if total:
+        return total
+    return sum(
+        1
+        for agent in getattr(view, "agents", None) or []
+        if str(agent.get("role") or "").strip().lower() == "qa"
+        and str(agent.get("display_status") or "") != "completed"
+    )
+
+
 def format_auth_pools_line(auth_pools: dict[str, dict[str, Any]] | list[dict[str, Any]]) -> str:
     items: list[tuple[str, dict[str, Any]]] = []
     if isinstance(auth_pools, dict):
@@ -107,6 +204,9 @@ def collect_pools_and_profiles(
             if getattr(p, "auth_pool", "")
         }
         for ag in getattr(view, "agents", []) or []:
+            # Mounted / standing (non-task) agents never hold an LLM auth_pool slot.
+            if str(ag.get("role") or "") == "mounted" or str(ag.get("agent_kind") or "") == "mounted":
+                continue
             ds = str(ag.get("display_status") or ag.get("herdr_status") or "")
             if ds == "completed":
                 continue
@@ -233,6 +333,7 @@ def collect_pools_and_profiles(
                 "balance_strategy": getattr(p, "balance_strategy", "account_first"),
                 "fallback_profiles": list(getattr(p, "fallback_profiles", [])),
                 "description": getattr(p, "description", ""),
+                "args": list(getattr(p, "args", [])),
                 "dispatch_count": int(u.get("dispatch_count", 0)),
                 "last_dispatched_at": u.get("last_dispatched_at"),
             }
@@ -307,6 +408,8 @@ def format_profiles_table(
 def format_statusline(view: FleetView) -> str:
     """Compact single-line status string for Herdr tab_bar_right."""
     if not view.herdr_connected:
+        if view.mounted_agents > 0:
+            return f"Fleet: offline | M:{view.mounted_agents}"
         return "Fleet: offline"
 
     parts = [f"W:{view.working}", f"I:{view.idle}"]
@@ -314,28 +417,79 @@ def format_statusline(view: FleetView) -> str:
         parts.append(f"B:{view.blocked}!")
     if view.done > 0:
         parts.append(f"D:{view.done}")
+    qa_active = _total_active_qa(view)
+    if qa_active > 0:
+        parts.append(f"Q:{qa_active}")
     counts_str = f"{' '.join(parts)}/{view.max_active_agents}"
     if view.host_resources and not view.host_resources.admitted:
         counts_str += " !GUARD"
 
-    active_tasks = [t for t in view.tasks if t["status"] not in ("done", "cancelled", "paused")]
+    active_tasks = [
+        t for t in view.tasks if t["status"] not in ("done", "cancelled", "paused", "deleting", "archived", "archiving")
+    ]
     if not active_tasks:
-        return f"{counts_str} | 0 tasks"
+        line = f"{counts_str} | 0 tasks"
+    else:
+        task_chips = [f"{t['id']}:{t['assigned_agents']}a" for t in active_tasks[:4]]
+        if len(active_tasks) > 4:
+            task_chips.append(f"+{len(active_tasks) - 4}")
+        line = f"{counts_str} | {' '.join(task_chips)}"
+    if view.mounted_agents > 0:
+        line += f" (M:{view.mounted_agents})"
+    return line
 
-    task_chips = [f"{t['id']}:{t['assigned_agents']}a" for t in active_tasks[:4]]
-    if len(active_tasks) > 4:
-        task_chips.append(f"+{len(active_tasks) - 4}")
-    return f"{counts_str} | {' '.join(task_chips)}"
+
+def _resolve_mounted_counts(
+    view: FleetView,
+    mounted_summary: dict[str, Any] | None,
+) -> tuple[int, int, dict[str, Any] | None]:
+    """Resolve active/total mounted-agent counts plus the richest summary available."""
+    summary = mounted_summary if mounted_summary is not None else (view.mounted_agent_summary or None)
+    active = int(getattr(view, "mounted_agents", 0) or 0)
+    if summary is not None:
+        active = max(active, int(summary.get("active", active) or 0))
+        total = int(summary.get("total", active) or 0)
+    else:
+        total = active
+    return active, total, summary
 
 
-def format_status_table(view: FleetView) -> str:
+def format_status_table(
+    view: FleetView,
+    *,
+    poller_summary: dict[str, Any] | None = None,
+    mounted_summary: dict[str, Any] | None = None,
+) -> str:
     lines: list[str] = []
     conn = "ONLINE" if view.herdr_connected else "OFFLINE"
+    qa_total = _total_active_qa(view)
+    qa_suffix = f" | QA: {qa_total}" if qa_total > 0 else ""
     lines.append(
         f"=== HERDR FLEET [{conn}] ===  "
         f"Working: {view.working} | Idle: {view.idle} | Blocked: {view.blocked} | "
-        f"Done: {view.done} | Total: {view.total_agents} | Cap: {view.max_active_agents}"
+        f"Done: {view.done} | Total: {view.total_agents} "
+        f"(Tasks: {view.task_agents}, Mounted: {view.mounted_agents}) | Cap: {view.max_active_agents}{qa_suffix}"
     )
+    mounted_active, mounted_total, mounted_detail = _resolve_mounted_counts(view, mounted_summary)
+    if mounted_active > 0 or mounted_detail is not None:
+        detail_parts: list[str] = []
+        if mounted_detail:
+            for label in ("working", "idle", "blocked"):
+                detail_parts.append(f"{label}: {int(mounted_detail.get(label, 0) or 0)}")
+            by_kind = mounted_detail.get("by_kind")
+            if isinstance(by_kind, dict) and by_kind:
+                kinds = ", ".join(f"{k}×{int(v)}" for k, v in sorted(by_kind.items()))
+                detail_parts.append(f"kinds: {kinds}")
+        detail_suffix = f" ({'; '.join(detail_parts)})" if detail_parts else ""
+        lines.append(f"Mounted: {mounted_active} active / {mounted_total} total{detail_suffix}")
+    if poller_summary is not None:
+        lines.append(
+            f"Pollers: {int(poller_summary.get('enabled', 0))} active / "
+            f"{int(poller_summary.get('total', 0))} total | "
+            f"findings: {int(poller_summary.get('total_findings', 0))} | "
+            f"bugs: {int(poller_summary.get('bugs_created', 0))} | "
+            f"fixed: {int(poller_summary.get('fixed', 0))}"
+        )
     if view.host_resources:
         lines.append(view.host_resources.summary_line())
     if view.by_model:
@@ -354,13 +508,16 @@ def format_status_table(view: FleetView) -> str:
     # Active & recent tasks
     lines.append("TASKS (with assigned agent counts):")
     if not view.tasks:
-        lines.append("  (No tasks yet. Publish one with: herdr-fleet submit --repo core-app --title '...' '需求')")
+        lines.append("  (No tasks yet. Publish one with: herdr-fleet submit --repo ANGE --title '...' '需求')")
     else:
         lines.append(f"  {'ID':<6} {'PRIO':<5} {'REPO':<13} {'STATUS':<10} {'AGENTS':<8} {'SUBTASKS (D/R/B/T)':<20} {'TITLE'}")
         lines.append("  " + "-" * 92)
         for t in view.tasks[:15]:
             c = t["counts"]
             prog = f"{c['done']}/{c['running']}/{c['blocked']}/{c['total']}"
+            qa_n = _task_active_qa(view, t)
+            if qa_n > 0:
+                prog += f" QA:{qa_n}"
             prio_lbl = t.get("priority_label") or f"P{int(t.get('priority', 2))}"
             lines.append(
                 f"  {t['id']:<6} {prio_lbl:<5} {t['repo']:<13} {t['status']:<10} "
@@ -373,15 +530,53 @@ def format_status_table(view: FleetView) -> str:
     if not view.agents:
         lines.append("  (No live agents detected in Herdr)")
     else:
-        lines.append(f"  {'NAME':<24} {'STATE':<9} {'MODEL':<12} {'TASK/SUB':<14} {'PANE':<8} {'ELAPSED':<8} {'WORKSPACE'}")
-        lines.append("  " + "-" * 92)
+        lines.append(f"  {'NAME':<24} {'ROLE':<7} {'STATE':<9} {'MODEL':<12} {'TASK/SUB':<14} {'PANE':<8} {'ELAPSED':<8} {'WORKSPACE'}")
+        lines.append("  " + "-" * 100)
         for a in view.agents:
-            ts = a["subtask_id"] or a["task_id"] or "-"
+            ts = a.get("subtask_id") or a.get("task_id") or "-"
+            role_lbl = _agent_role_label(a.get("role"))
+            role_cell = f"[{role_lbl}]" if role_lbl != "-" else "-"
             lines.append(
-                f"  {_truncate(a['name'], 24):<24} {a['herdr_status']:<9} "
-                f"{_truncate(a['model'], 12):<12} {_truncate(ts, 14):<14} "
-                f"{a['pane_id']:<8} {_elapsed(a['started_at']):<8} {_truncate(a['workspace_label'], 16)}"
+                f"  {_truncate(str(a.get('name') or '-'), 24):<24} {role_cell:<7} {str(a.get('herdr_status') or '-'):<9} "
+                f"{_truncate(str(a.get('model') or '-'), 12):<12} {_truncate(str(ts), 14):<14} "
+                f"{str(a.get('pane_id') or '-'):<8} {_elapsed(a.get('started_at') or ''):<8} "
+                f"{_truncate(str(a.get('workspace_label') or '-'), 16)}"
             )
+    return "\n".join(lines)
+
+
+def _format_mounted_digest_section(db: FleetDB) -> str:
+    """Render an active mounted / standing (non-task) agent section for the fleet-wide digest."""
+    try:
+        projection = project_active_mounted_for_fleet(db)
+    except Exception:
+        return ""
+    agents = projection.get("agents") or []
+    if not agents:
+        return ""
+    lines = [f"## 活跃常驻 / 挂载 Agent ({len(agents)})"]
+    for a in agents:
+        aid = str(a.get("agent_id") or "")
+        name = str(a.get("name") or aid)
+        kind = str(a.get("kind") or "")
+        status = str(a.get("mounted_status") or a.get("display_status") or "")
+        summary = str(a.get("summary") or "").strip()
+        line = f"- `{aid}` {name} ({kind}, {status})"
+        if summary:
+            line += f"：{summary}"
+        metrics = a.get("metrics") or []
+        m_parts: list[str] = []
+        for m in metrics:
+            if not isinstance(m, dict):
+                continue
+            label = m.get("label") or m.get("key")
+            if label is None:
+                continue
+            unit = m.get("unit") or ""
+            m_parts.append(f"{label}={m.get('value')}{unit}")
+        if m_parts:
+            line += f" [{' '.join(m_parts)}]"
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -389,66 +584,143 @@ def format_digest(db: FleetDB, task_id: str | None = None) -> str:
     """One-page executive digest of task progress, completed reports, and blockers."""
     tasks = [db.get_task(task_id)] if task_id else db.list_tasks(include_done=True)
     tasks = [t for t in tasks if t]
-    if not tasks:
-        return "暂无任务记录。"
 
     lines: list[str] = []
     for t in tasks:
         subs = db.list_subtasks(t["id"])
-        done = [s for s in subs if s["status"] == "done"]
-        running = [s for s in subs if s["status"] == "running"]
-        blocked = [s for s in subs if s["status"] in ("blocked", "failed")]
-        pending = [s for s in subs if s["status"] in ("pending", "ready")]
+        core_subs = [s for s in subs if str(s.get("subtask_kind") or "task").strip().lower() == "task"]
+        qa_subs = [s for s in subs if _is_qa_subtask(s)]
+        core_ids = {str(s.get("id") or "") for s in core_subs}
+        aux_subs = [s for s in subs if str(s.get("id") or "") not in core_ids and not _is_qa_subtask(s)]
+        done = [s for s in core_subs if s["status"] == "done"]
+        running = [s for s in core_subs if s["status"] in ("running", "verifying")]
+        blocked = [s for s in core_subs if s["status"] in ("blocked", "failed")]
+        pending = [s for s in core_subs if s["status"] in ("pending", "ready")]
 
         lines.append(f"## [{t['id']}] {t['title']}  ({t['repo']} | {t['status']})")
         lines.append(
-            f"- 进度：完成 {len(done)}/{len(subs)} | 进行中 {len(running)} | 阻塞/失败 {len(blocked)} | 待排 {len(pending)}"
+            f"- 进度：完成 {len(done)}/{len(core_subs)} | 进行中 {len(running)} | 阻塞/失败 {len(blocked)} | 待排 {len(pending)}"
         )
+
+        if aux_subs:
+            aux_labels = {
+                "merge_push": "合并推送",
+                "test_review": "独立复核",
+                "followup": "扩展对话",
+                "planner": "规划",
+            }
+            aux_counts: dict[str, int] = {}
+            for s in aux_subs:
+                kind = str(s.get("subtask_kind") or "other")
+                aux_counts[kind] = aux_counts.get(kind, 0) + 1
+            aux_parts = [f"{aux_labels.get(k, k)} {n}" for k, n in sorted(aux_counts.items())]
+            lines.append("- 辅助节点（不计入核心进度）：" + " | ".join(aux_parts))
+
+        qa_core = [s for s in core_subs if _qa_badge(s)]
+        if qa_core:
+            lines.append("- 子任务 QA 闭环：")
+            for s in qa_core:
+                line = f"  - `{s['id']}` ({s.get('status') or 'pending'}): {_qa_badge(s)}"
+                mode = str(s.get("qa_mode") or "").strip()
+                if mode:
+                    line += f" | mode={mode}"
+                qa_summary = str(s.get("qa_summary") or "").strip()
+                if qa_summary:
+                    line += f" | {_truncate(qa_summary, 60)}"
+                lines.append(line)
+
+        if qa_subs:
+            lines.append("- 独立 QA Agent（qa_design/qa_audit）：")
+            for s in qa_subs:
+                qa_state = str(s.get("status") or "pending")
+                elapsed = _elapsed(s.get("started_at") or "") if s.get("started_at") else "-"
+                line = f"  - `{s['id']}` -> `{s.get('agent_name') or '-'}` ({qa_state}, {elapsed})"
+                mode = str(s.get("qa_mode") or "").strip()
+                if mode:
+                    line += f" | mode={mode}"
+                badge = _qa_badge(s)
+                if badge:
+                    line += f" | {badge}"
+                qa_summary = str(s.get("qa_summary") or "").strip()
+                if qa_summary:
+                    line += f" | {_truncate(qa_summary, 60)}"
+                lines.append(line)
 
         if blocked:
             lines.append("- 需要人工介入 / 异常：")
             for s in blocked:
-                lines.append(f"  - [{s['status'].upper()}] `{s['id']}` ({s['profile']}): {s['summary'] or '等待审批或已报错'}")
+                lines.append(
+                    f"  - [{s['status'].upper()}] `{s['id']}` ({s['profile']}): "
+                    f"{s['summary'] or '等待审批或已报错'}"
+                )
 
         if done:
             lines.append("- 已完成成果：")
             for s in done:
                 art = f" | 产物: {', '.join(s['artifacts'])}" if s["artifacts"] else ""
                 chk = f" | 校验: {s['check_result']}" if s["check_result"] else ""
-                lines.append(f"  - `{s['id']}` ({s['profile']}): {s['summary'] or s['title']}{art}{chk}")
+                lines.append(
+                    f"  - `{s['id']}` ({s['profile']}): {s['summary'] or s['title']}{art}{chk}"
+                )
 
         if running:
-            lines.append("- 执行中：")
+            lines.append("- 执行中 / 校验中：")
             for s in running:
                 lines.append(
-                    f"  - `{s['id']}` -> `{s.get('agent_name') or '-'}` ({s['profile']}, {s.get('herdr_status')}, {_elapsed(s.get('started_at') or '')})"
+                    f"  - `{s['id']}` -> `{s.get('agent_name') or '-'}` "
+                    f"({s['profile']}, {s.get('herdr_status')}, {_elapsed(s.get('started_at') or '')})"
                 )
         lines.append("")
-    return "\n".join(lines).strip()
+
+    if task_id is None:
+        mounted_block = _format_mounted_digest_section(db)
+        if mounted_block:
+            if lines:
+                lines.append("")
+            lines.append(mounted_block)
+
+    return "\n".join(lines).strip() or "暂无任务记录。"
 
 
-def view_to_json(view: FleetView) -> str:
-    return json.dumps(
-        {
-            "herdr_connected": view.herdr_connected,
-            "summary": {
-                "total_agents": view.total_agents,
-                "working": view.working,
-                "idle": view.idle,
-                "blocked": view.blocked,
-                "done": view.done,
-                "unknown": view.unknown,
-                "max_active_agents": view.max_active_agents,
-            },
-            "by_model": view.by_model,
-            "auth_pools": getattr(view, "auth_pools", None) or {},
-            "profile_usage": getattr(view, "profile_usage", None) or {},
-            "tasks": view.tasks,
-            "agents": view.agents,
+def view_to_json(
+    view: FleetView,
+    *,
+    poller_summary: dict[str, Any] | None = None,
+    mounted_summary: dict[str, Any] | None = None,
+) -> str:
+    tasks: list[dict[str, Any]] = []
+    for task in view.tasks:
+        enriched = dict(task)
+        counts = dict(task.get("counts") or {})
+        counts["active_qa"] = _task_active_qa(view, task)
+        enriched["counts"] = counts
+        tasks.append(enriched)
+    payload: dict[str, Any] = {
+        "herdr_connected": view.herdr_connected,
+        "summary": {
+            "total_agents": view.total_agents,
+            "task_agents": view.task_agents,
+            "mounted_agents": view.mounted_agents,
+            "standing_agents": view.standing_agents,
+            "working": view.working,
+            "idle": view.idle,
+            "blocked": view.blocked,
+            "done": view.done,
+            "unknown": view.unknown,
+            "max_active_agents": view.max_active_agents,
         },
-        ensure_ascii=False,
-        indent=2,
-    )
+        "by_model": view.by_model,
+        "auth_pools": getattr(view, "auth_pools", None) or {},
+        "profile_usage": getattr(view, "profile_usage", None) or {},
+        "tasks": tasks,
+        "agents": view.agents,
+    }
+    resolved_mounted = mounted_summary if mounted_summary is not None else (view.mounted_agent_summary or None)
+    if resolved_mounted:
+        payload["mounted_summary"] = resolved_mounted
+    if poller_summary is not None:
+        payload["poller_summary"] = poller_summary
+    return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
 def run_dashboard(cfg: FleetConfig) -> None:
@@ -485,6 +757,15 @@ def run_dashboard(cfg: FleetConfig) -> None:
                 h, w = stdscr.getmaxyx()
                 stdscr.erase()
 
+                def put(y: int, x: int, text: str, n: int, attr: int = 0) -> None:
+                    """Bounds-checked addnstr so tiny popups never raise curses.error."""
+                    if y < 0 or y >= h or x < 0 or x >= w or n <= 0:
+                        return
+                    n = min(n, w - x)
+                    if n <= 0:
+                        return
+                    stdscr.addnstr(y, x, text, n, attr)
+
                 # Top summary bar
                 guard_tag = ""
                 if view.host_resources:
@@ -492,12 +773,16 @@ def run_dashboard(cfg: FleetConfig) -> None:
                     guard_tag = f"  Mem:{mem} Dsk:{view.host_resources.free_disk_gb:.0f}G"
                     if not view.host_resources.admitted:
                         guard_tag += " [THROTTLED]"
+                qa_total = _total_active_qa(view)
+                qa_tag = f" QA:{qa_total}" if qa_total > 0 else ""
                 header = (
                     f" HERDR FLEET  "
                     f"W:{view.working} I:{view.idle} B:{view.blocked} D:{view.done} "
-                    f"Tot:{view.total_agents}/{view.max_active_agents}{guard_tag}"
+                    f"Tot:{view.total_agents}/{view.max_active_agents}{qa_tag}{guard_tag}"
                 )
-                stdscr.addnstr(0, 0, _truncate(header, w - 1), w - 1, curses.A_BOLD | curses.color_pair(1))
+                if view.mounted_agents > 0:
+                    header += f"  M:{view.mounted_agents}"
+                put(0, 0, _truncate(header, w - 1), w - 1, curses.A_BOLD | curses.color_pair(1))
 
                 # Model summary line
                 if view.by_model:
@@ -508,7 +793,7 @@ def run_dashboard(cfg: FleetConfig) -> None:
                 else:
                     m_str = " Models: (no live agents)"
                 if h > 2:
-                    stdscr.addnstr(1, 0, _truncate(m_str, w - 1), w - 1, curses.color_pair(5))
+                    put(1, 0, _truncate(m_str, w - 1), w - 1, curses.color_pair(5))
 
                 row = 3
                 auth_pools = getattr(view, "auth_pools", None)
@@ -521,45 +806,49 @@ def run_dashboard(cfg: FleetConfig) -> None:
                             if isinstance(p, dict)
                         )
                         p_color = curses.color_pair(4) | curses.A_BOLD if any_cd else curses.color_pair(1)
-                        stdscr.addnstr(2, 0, _truncate(" " + pools_line, w - 1), w - 1, p_color)
+                        put(2, 0, _truncate(" " + pools_line, w - 1), w - 1, p_color)
                         row = 4
 
                 if mode == "digest":
-                    digest_hdr_row = row - 1 if row > 2 else 2
-                    stdscr.addnstr(digest_hdr_row, 0, " [DIGEST VIEW - press 'd' to return]", w - 1, curses.A_BOLD)
+                    digest_hdr_row = min(row - 1 if row > 2 else 2, h - 1)
+                    put(digest_hdr_row, 0, " [DIGEST VIEW - press 'd' to return]", w - 1, curses.A_BOLD)
                     for line in digest_lines[: max(0, h - (row + 2))]:
                         if row >= h - 2:
                             break
-                        stdscr.addnstr(row, 1, _truncate(line, w - 2), w - 2)
+                        put(row, 1, _truncate(line, w - 2), w - 2)
                         row += 1
                 else:
                     # Tasks block
-                    stdscr.addnstr(row, 0, " ACTIVE TASKS (ID | Repo | Status | Assigned Agents | Done/Run/Blk/Tot | Title)", w - 1, curses.A_BOLD)
+                    put(row, 0, " ACTIVE TASKS (ID | Repo | Status | Assigned Agents | Done/Run/Blk/Tot | Title)", w - 1, curses.A_BOLD)
                     row += 1
-                    active_tasks = [t for t in view.tasks if t["status"] not in ("cancelled",)]
+                    active_tasks = [t for t in view.tasks if t.get("status") not in ("cancelled",)]
                     max_task_rows = max(3, min(len(active_tasks), (h - 10) // 2))
                     if not active_tasks:
-                        stdscr.addnstr(row, 2, "(No tasks yet — run: herdr-fleet submit --repo core-app --title '...' '需求')", w - 3, curses.A_DIM)
+                        put(row, 2, "(No tasks yet — run: herdr-fleet submit --repo ANGE --title '...' '需求')", w - 3, curses.A_DIM)
                         row += 1
                     else:
                         for t in active_tasks[:max_task_rows]:
                             if row >= h - 5:
                                 break
-                            c = t["counts"]
+                            c = t.get("counts") or {}
+                            qa_n = _task_active_qa(view, t)
+                            qa_part = f" QA:{qa_n}" if qa_n > 0 else ""
                             line = (
-                                f" {t['id']:<5} {t['repo']:<12} {t['status']:<8} "
-                                f"agents={t['assigned_agents']:<2} (W:{t['working_agents']} I:{t['idle_agents']} B:{t['blocked_agents']})  "
-                                f"{c['done']}/{c['running']}/{c['blocked']}/{c['total']}  {t['title']}"
+                                f" {str(t.get('id') or ''):<5} {str(t.get('repo') or ''):<12} {str(t.get('status') or ''):<8} "
+                                f"agents={int(t.get('assigned_agents') or 0):<2} "
+                                f"(W:{int(t.get('working_agents') or 0)} I:{int(t.get('idle_agents') or 0)} B:{int(t.get('blocked_agents') or 0)}){qa_part}  "
+                                f"{int(c.get('done') or 0)}/{int(c.get('running') or 0)}/{int(c.get('blocked') or 0)}/{int(c.get('total') or 0)}  "
+                                f"{t.get('title') or ''}"
                             )
-                            color = curses.color_pair(4) if t["status"] in ("blocked", "failed") else (
-                                curses.color_pair(2) if t["status"] in ("running", "done") else curses.color_pair(3)
+                            color = curses.color_pair(4) if t.get("status") in ("blocked", "failed") else (
+                                curses.color_pair(2) if t.get("status") in ("running", "done") else curses.color_pair(3)
                             )
-                            stdscr.addnstr(row, 0, _truncate(line, w - 1), w - 1, color)
+                            put(row, 0, _truncate(line, w - 1), w - 1, color)
                             row += 1
 
                     row += 1
                     if row < h - 3:
-                        stdscr.addnstr(row, 0, " LIVE AGENTS (Enter to focus pane in Herdr)", w - 1, curses.A_BOLD)
+                        put(row, 0, " LIVE AGENTS (Enter to focus pane in Herdr)", w - 1, curses.A_BOLD)
                         row += 1
 
                     agents = view.agents
@@ -568,27 +857,29 @@ def run_dashboard(cfg: FleetConfig) -> None:
                         for idx, a in enumerate(agents):
                             if row >= h - 2:
                                 break
-                            st = a["herdr_status"].upper()[:4]
-                            ts = a["subtask_id"] or a["task_id"] or a["role"]
+                            st = str(a.get("herdr_status") or "").upper()[:4]
+                            role_lbl = _agent_role_label(a.get("role"))
+                            ts = str(a.get("subtask_id") or a.get("task_id") or a.get("role") or "-")
                             line = (
-                                f" [{st:<4}] {a['name']:<22} {a['model']:<10} "
-                                f"{ts:<14} {a['pane_id']:<7} {_elapsed(a['started_at']):<7} {a['workspace_label']}"
+                                f" [{st:<4}] {role_lbl:<4} {str(a.get('name') or '-'):<22} {str(a.get('model') or '-'):<10} "
+                                f"{ts:<14} {str(a.get('pane_id') or '-'):<7} {_elapsed(a.get('started_at') or ''):<7} "
+                                f"{a.get('workspace_label') or ''}"
                             )
                             attr = curses.A_REVERSE if idx == selected_idx else 0
-                            if a["herdr_status"] == "blocked":
+                            if a.get("herdr_status") == "blocked":
                                 attr |= curses.color_pair(4) | curses.A_BOLD
-                            elif a["herdr_status"] == "working":
+                            elif a.get("herdr_status") == "working":
                                 attr |= curses.color_pair(2)
-                            elif a["herdr_status"] in ("idle", "done"):
+                            elif a.get("herdr_status") in ("idle", "done"):
                                 attr |= curses.color_pair(3)
-                            stdscr.addnstr(row, 0, _truncate(line, w - 1), w - 1, attr)
+                            put(row, 0, _truncate(line, w - 1), w - 1, attr)
                             row += 1
                     elif row < h - 2:
-                        stdscr.addnstr(row, 2, "(No live agents in Herdr)", w - 3, curses.A_DIM)
+                        put(row, 2, "(No live agents in Herdr)", w - 3, curses.A_DIM)
 
                 # Footer
                 footer = flash_msg or " [↑/↓] Select  [Enter] Focus Agent  [p] Dispatch Ready  [d] Digest  [r] Refresh  [q] Quit"
-                stdscr.addnstr(h - 1, 0, _truncate(footer, w - 1), w - 1, curses.A_REVERSE)
+                put(h - 1, 0, _truncate(footer, w - 1), w - 1, curses.A_REVERSE)
                 stdscr.refresh()
 
                 key = stdscr.getch()

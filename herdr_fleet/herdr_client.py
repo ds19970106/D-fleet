@@ -182,6 +182,11 @@ class HerdrClient:
     def pane_close(self, pane_id: str) -> None:
         self._run(["pane", "close", pane_id], check=False)
 
+    def pane_send_keys(self, pane_id: str, *keys: str) -> None:
+        if not pane_id or not keys:
+            return
+        self._run(["pane", "send-keys", pane_id, *keys], check=False, timeout=5.0)
+
     def pane_read(self, pane_id: str, *, lines: int = 30, timeout: float = 2.0) -> str:
         """Read recent plain-text terminal output from a pane (best-effort, never raises)."""
         if not pane_id:

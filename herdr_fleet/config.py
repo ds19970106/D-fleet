@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 import json
 import os
@@ -18,6 +18,12 @@ DEFAULT_STATE_DIR = Path(
     os.environ.get("HERDR_FLEET_STATE_DIR", Path.home() / ".local" / "state" / "herdr-fleet")
 )
 
+
+def get_pool_slot_env() -> str:
+    """Return optional HERDR_FLEET_POOL_SLOT override centralized in config.py."""
+    return os.environ.get("HERDR_FLEET_POOL_SLOT", "").strip()
+
+
 DEFAULT_CONFIG_TOML = """\
 # herdr-fleet configuration
 # 修改模型名称、并发上限或仓库配置后立即生效。
@@ -32,14 +38,18 @@ coordinator_agent_name = "fleet-coord"
 coordinator_profile = "architect"
 planner_profile = "architect"
 simple_planner_profile = "think-pro"
+reviewer_profile = "architect-fast"
+qa_profile = "architect"
 poll_interval_sec = 5
 auto_merge_integration = true
 auto_dispatch_on_report = true
 auto_close_done_agent = true
 auto_cleanup_done_worktree = true
+auto_review_test_plan = true
+auto_qa_design = true
 
 [guard]
-# macOS 动态资源准入红线（防止疯狂 Swap 卡死或触发 OOM 误杀 Herdr）
+# 动态资源准入红线（防止 Swap 卡死或触发 OOM）
 enabled = true
 min_free_mem_pct = 15
 min_free_disk_gb = 20.0
@@ -68,7 +78,7 @@ build_hint = "如涉及打包/重构建请通过 `herdr-fleet build-lock client-
 # 凭证池：控制各账号/API 凭证的共享并发上限、触发 429/限额后的自动冷却时长与优先级
 [auth_pools.primary-cli]
 label = "Primary CLI"
-max_concurrent = 20
+max_concurrent = 40
 cooldown_sec = 600
 priority = 10
 
@@ -86,7 +96,7 @@ priority = 20
 
 [auth_pools.fast-api]
 label = "Fast Exec API"
-max_concurrent = 40
+max_concurrent = 80
 cooldown_sec = 300
 priority = 10
 
@@ -97,7 +107,7 @@ kind = "agy"
 tier = "hard-think"
 auth_pool = "primary-cli"
 args = ["--model", "gemini-2.5-pro", "--dangerously-skip-permissions"]
-max_concurrent = 20
+max_concurrent = 40
 fallback_profiles = ["think-pro", "think-pro-api"]
 spillover_from = ["fast-exec", "architect-fast"]
 description = "高难度架构设计、跨仓协议、复杂疑难排查与最终核心验收"
@@ -108,7 +118,7 @@ kind = "agy"
 tier = "think"
 auth_pool = "primary-cli"
 args = ["--model", "gemini-2.5-flash", "--dangerously-skip-permissions"]
-max_concurrent = 20
+max_concurrent = 40
 fallback_profiles = ["think-lite", "think-lite-api"]
 spillover_from = ["fast-exec"]
 description = "轻量快速思考与方案梳理"
@@ -187,13 +197,15 @@ kind = "codex"
 tier = "exec"
 auth_pool = "fast-api"
 args = ["-m", "deepseek-chat", "--dangerously-bypass-approvals-and-sandbox"]
-max_concurrent = 40
+max_concurrent = 80
 spillover_from = []
 description = "纯执行、明确规格编码、单测与批量改动"
 
 [profiles.fast-exec.env]
 CODEX_HOME = "~/.codex-fast"
 """
+
+VALID_POOL_OVERFLOW_MODES = ("wait", "ephemeral_cow")
 
 
 @dataclass
@@ -205,6 +217,13 @@ class RepoConfig:
     repo_check_cmd: str = ""
     build_hint: str = ""
     env: dict[str, str] = field(default_factory=dict)
+    init_submodules: bool = False
+    seed_source: str = ""
+    seed_copy_cow: list[str] = field(default_factory=list)
+    seed_symlinks: list[str] = field(default_factory=list)
+    pool_size: int = 0
+    pool_overflow: str = "wait"
+    pool_preserve: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -238,18 +257,21 @@ class ProfileConfig:
 class FleetConfig:
     max_active_agents: int = 100
     max_planners: int = 6
-    worktree_root: Path = Path("~/.herdr/worktrees/fleet").expanduser()
+    max_concurrent_builds: int = 2
+    worktree_root: Path = Path.home() / ".herdr" / "worktrees" / "fleet"
     coordinator_agent_name: str = "fleet-coord"
     coordinator_profile: str = "architect"
     planner_profile: str = "architect"
     simple_planner_profile: str = "think-pro"
     reviewer_profile: str = "architect-fast"
+    qa_profile: str = "architect"
     poll_interval_sec: int = 5
     auto_merge_integration: bool = True
     auto_dispatch_on_report: bool = True
     auto_close_done_agent: bool = True
     auto_cleanup_done_worktree: bool = True
     auto_review_test_plan: bool = True
+    auto_qa_design: bool = True
     guard: GuardThresholds = field(default_factory=GuardThresholds)
     repos: dict[str, RepoConfig] = field(default_factory=dict)
     auth_pools: dict[str, AuthPoolConfig] = field(default_factory=dict)
@@ -257,6 +279,23 @@ class FleetConfig:
     state_dir: Path = DEFAULT_STATE_DIR
     config_path: Path = DEFAULT_CONFIG_PATH
     contexts_dir_override: Path | None = None
+    pool_root_override: Path | None = None
+    pool_root: InitVar[Path | str | None] = None
+
+    def __post_init__(self, pool_root: Path | str | None = None) -> None:
+        if pool_root is not None and not isinstance(pool_root, property):
+            if self.pool_root_override is None:
+                self.pool_root_override = Path(pool_root).expanduser()
+
+    @property
+    def pool_root(self) -> Path:  # type: ignore[no-redef]
+        if self.pool_root_override is not None:
+            return self.pool_root_override
+        return self.worktree_root.parent / "pool"
+
+    @pool_root.setter
+    def pool_root(self, value: Path | str | None) -> None:
+        self.pool_root_override = Path(value).expanduser() if value is not None else None
 
     @property
     def contexts_dir(self) -> Path:
@@ -284,25 +323,24 @@ class FleetConfig:
     def artifacts_dir(self) -> Path:
         return self.state_dir / "artifacts"
 
+    @property
+    def tasks_dir(self) -> Path:
+        return self.state_dir / "tasks"
+
+    @property
+    def plans_dir(self) -> Path:
+        return self.state_dir / "plans"
+
+    @property
+    def archives_dir(self) -> Path:
+        return self.state_dir / "archives"
+
 
 def ensure_default_config(config_path: Path = DEFAULT_CONFIG_PATH) -> Path:
     if not config_path.exists():
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
     return config_path
-
-
-def _expand_tilde_path(value: str) -> str:
-    if value == "~" or value.startswith("~/"):
-        return os.path.expanduser(value)
-    return value
-
-
-def _expand_env_map(raw_env: dict[object, object] | None) -> dict[str, str]:
-    expanded: dict[str, str] = {}
-    for k, v in (raw_env or {}).items():
-        expanded[str(k)] = _expand_tilde_path(str(v))
-    return expanded
 
 
 def load_config(
@@ -320,16 +358,24 @@ def load_config(
     fleet_sec = raw.get("fleet", {})
     repos: dict[str, RepoConfig] = {}
     for name, sec in raw.get("repos", {}).items():
-        raw_agents_md = str(sec.get("agents_md", ""))
-        agents_md = os.path.expanduser(raw_agents_md) if raw_agents_md else ""
+        raw_overflow = str(sec.get("pool_overflow", "wait") or "wait").strip().lower()
+        if raw_overflow not in VALID_POOL_OVERFLOW_MODES:
+            raw_overflow = "wait"
         repos[name] = RepoConfig(
             name=name,
             path=Path(sec["path"]).expanduser(),
             default_base=str(sec.get("default_base", "main")),
-            agents_md=agents_md,
+            agents_md=str(sec.get("agents_md", "")),
             repo_check_cmd=str(sec.get("repo_check_cmd", "")),
             build_hint=str(sec.get("build_hint", "")),
-            env=_expand_env_map(sec.get("env")),
+            env={str(k): str(v) for k, v in (sec.get("env") or {}).items()},
+            init_submodules=bool(sec.get("init_submodules", False)),
+            seed_source=str(sec.get("seed_source", "")).strip(),
+            seed_copy_cow=[str(x).strip() for x in (sec.get("seed_copy_cow") or []) if str(x).strip()],
+            seed_symlinks=[str(x).strip() for x in (sec.get("seed_symlinks") or []) if str(x).strip()],
+            pool_size=max(0, int(sec.get("pool_size", 0) or 0)),
+            pool_overflow=raw_overflow,
+            pool_preserve=[str(x).strip() for x in (sec.get("pool_preserve") or []) if str(x).strip()],
         )
 
     auth_pools: dict[str, AuthPoolConfig] = {}
@@ -350,7 +396,7 @@ def load_config(
             kind=str(sec.get("kind", "agy")),
             args=[str(a) for a in (sec.get("args") or [])],
             max_concurrent=int(sec.get("max_concurrent", 40)),
-            env=_expand_env_map(sec.get("env")),
+            env={str(k): str(v) for k, v in (sec.get("env") or {}).items()},
             spillover_from=[str(x) for x in (sec.get("spillover_from") or [])],
             tier=str(sec.get("tier", "")),
             auth_pool=str(sec.get("auth_pool", "")),
@@ -371,24 +417,29 @@ def load_config(
 
     raw_ctx_dir = str(fleet_sec.get("contexts_dir") or "").strip()
     contexts_dir_override = Path(raw_ctx_dir).expanduser() if raw_ctx_dir else None
+    raw_pool_root = str(fleet_sec.get("pool_root") or "").strip()
+    pool_root_override = Path(raw_pool_root).expanduser() if raw_pool_root else None
 
     return FleetConfig(
         max_active_agents=int(fleet_sec.get("max_active_agents", 100)),
         max_planners=int(fleet_sec.get("max_planners", 6)),
+        max_concurrent_builds=max(0, int(fleet_sec.get("max_concurrent_builds", 2))),
         worktree_root=Path(
-            fleet_sec.get("worktree_root", "~/.herdr/worktrees/fleet")
+            fleet_sec.get("worktree_root", Path.home() / ".herdr" / "worktrees" / "fleet")
         ).expanduser(),
         coordinator_agent_name=str(fleet_sec.get("coordinator_agent_name", "fleet-coord")),
         coordinator_profile=str(fleet_sec.get("coordinator_profile", "architect")),
         planner_profile=str(fleet_sec.get("planner_profile", "architect")),
         simple_planner_profile=str(fleet_sec.get("simple_planner_profile", "think-pro")),
         reviewer_profile=str(fleet_sec.get("reviewer_profile", "architect-fast")),
+        qa_profile=str(fleet_sec.get("qa_profile", "architect")).strip() or "architect",
         poll_interval_sec=int(fleet_sec.get("poll_interval_sec", 5)),
         auto_merge_integration=bool(fleet_sec.get("auto_merge_integration", True)),
         auto_dispatch_on_report=bool(fleet_sec.get("auto_dispatch_on_report", True)),
         auto_close_done_agent=bool(fleet_sec.get("auto_close_done_agent", True)),
         auto_cleanup_done_worktree=bool(fleet_sec.get("auto_cleanup_done_worktree", True)),
         auto_review_test_plan=bool(fleet_sec.get("auto_review_test_plan", True)),
+        auto_qa_design=bool(fleet_sec.get("auto_qa_design", True)),
         guard=guard,
         repos=repos,
         auth_pools=auth_pools,
@@ -396,6 +447,7 @@ def load_config(
         state_dir=st_dir,
         config_path=cfg_path,
         contexts_dir_override=contexts_dir_override,
+        pool_root_override=pool_root_override,
     )
 
 
@@ -473,6 +525,20 @@ def _render_repo_toml_block(repo: RepoConfig) -> str:
         lines.append(f"repo_check_cmd = {json.dumps(repo.repo_check_cmd, ensure_ascii=False)}\n")
     if repo.build_hint:
         lines.append(f"build_hint = {json.dumps(repo.build_hint, ensure_ascii=False)}\n")
+    if repo.init_submodules:
+        lines.append("init_submodules = true\n")
+    if repo.seed_source:
+        lines.append(f"seed_source = {json.dumps(repo.seed_source, ensure_ascii=False)}\n")
+    if repo.seed_copy_cow:
+        lines.append(f"seed_copy_cow = {json.dumps(list(repo.seed_copy_cow), ensure_ascii=False)}\n")
+    if repo.seed_symlinks:
+        lines.append(f"seed_symlinks = {json.dumps(list(repo.seed_symlinks), ensure_ascii=False)}\n")
+    if repo.pool_size > 0:
+        lines.append(f"pool_size = {int(repo.pool_size)}\n")
+    if repo.pool_size > 0 or (repo.pool_overflow and repo.pool_overflow != "wait"):
+        lines.append(f"pool_overflow = {json.dumps(repo.pool_overflow or 'wait', ensure_ascii=False)}\n")
+    if repo.pool_preserve:
+        lines.append(f"pool_preserve = {json.dumps(list(repo.pool_preserve), ensure_ascii=False)}\n")
     if repo.env:
         lines.append("\n")
         lines.append(f"[repos.{k}.env]\n")
@@ -483,6 +549,7 @@ def _render_repo_toml_block(repo: RepoConfig) -> str:
 
 
 def _write_validated_config(cfg: FleetConfig, new_text: str) -> None:
+    # Validate TOML before overwriting config.toml
     tomllib.loads(new_text)
     cfg.config_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cfg.config_path.with_suffix(".toml.tmp")
@@ -490,6 +557,16 @@ def _write_validated_config(cfg: FleetConfig, new_text: str) -> None:
     tmp_path.replace(cfg.config_path)
     fresh = load_config(cfg.config_path, cfg.state_dir)
     cfg.repos = fresh.repos
+    cfg.auth_pools = fresh.auth_pools
+    cfg.profiles = fresh.profiles
+    cfg.coordinator_profile = fresh.coordinator_profile
+    cfg.planner_profile = fresh.planner_profile
+    cfg.simple_planner_profile = fresh.simple_planner_profile
+    cfg.reviewer_profile = fresh.reviewer_profile
+    cfg.qa_profile = fresh.qa_profile
+    cfg.max_active_agents = fresh.max_active_agents
+    cfg.max_planners = fresh.max_planners
+    cfg.max_concurrent_builds = fresh.max_concurrent_builds
 
 
 def remove_repo_from_config(cfg: FleetConfig, repo_name: str) -> bool:
@@ -528,6 +605,13 @@ def upsert_repo_in_config(
     build_hint: str = "",
     env: dict[str, str] | None = None,
     original_name: str = "",
+    init_submodules: bool | None = None,
+    seed_source: str | None = None,
+    seed_copy_cow: list[str] | None = None,
+    seed_symlinks: list[str] | None = None,
+    pool_size: int | None = None,
+    pool_overflow: str | None = None,
+    pool_preserve: list[str] | None = None,
 ) -> RepoConfig:
     """Add or update a `[repos.<name>]` section in config.toml and hot-reload cfg.repos."""
     clean_name = str(name or "").strip()
@@ -542,7 +626,62 @@ def upsert_repo_in_config(
     if not clean_path:
         raise ValueError("Repo local path is required")
 
-    clean_env = {str(k).strip(): str(v) for k, v in (env or {}).items() if str(k).strip()}
+    old_name = str(original_name or "").strip()
+    ensure_default_config(cfg.config_path)
+
+    existing = cfg.repos.get(clean_name)
+    if existing is None and old_name:
+        existing = cfg.repos.get(old_name)
+    if existing is None and cfg.config_path.exists():
+        try:
+            disk_repos = load_config(cfg.config_path, cfg.state_dir).repos
+            existing = disk_repos.get(clean_name) or (disk_repos.get(old_name) if old_name else None)
+        except Exception:
+            existing = None
+
+    if env is None:
+        clean_env = dict(existing.env) if existing is not None else {}
+    else:
+        clean_env = {str(k).strip(): str(v) for k, v in env.items() if str(k).strip()}
+
+    eff_init_submodules = (
+        existing.init_submodules if (init_submodules is None and existing is not None) else bool(init_submodules)
+    )
+    eff_seed_source = (
+        existing.seed_source
+        if (seed_source is None and existing is not None)
+        else str(seed_source or "").strip()
+    )
+    eff_seed_copy_cow = (
+        list(existing.seed_copy_cow)
+        if (seed_copy_cow is None and existing is not None)
+        else [str(x).strip() for x in (seed_copy_cow or []) if str(x).strip()]
+    )
+    eff_seed_symlinks = (
+        list(existing.seed_symlinks)
+        if (seed_symlinks is None and existing is not None)
+        else [str(x).strip() for x in (seed_symlinks or []) if str(x).strip()]
+    )
+    if pool_size is None:
+        eff_pool_size = existing.pool_size if existing is not None else 0
+    else:
+        eff_pool_size = int(pool_size)
+        if eff_pool_size < 0:
+            raise ValueError(f"pool_size must be >= 0, got {eff_pool_size}")
+    if pool_overflow is None:
+        eff_pool_overflow = existing.pool_overflow if existing is not None else "wait"
+    else:
+        eff_pool_overflow = str(pool_overflow).strip().lower()
+        if eff_pool_overflow not in VALID_POOL_OVERFLOW_MODES:
+            raise ValueError(
+                f"Invalid pool_overflow {pool_overflow!r}. Expected one of {VALID_POOL_OVERFLOW_MODES}"
+            )
+    eff_pool_preserve = (
+        list(existing.pool_preserve)
+        if (pool_preserve is None and existing is not None)
+        else [str(x).strip() for x in (pool_preserve or []) if str(x).strip()]
+    )
+
     repo_obj = RepoConfig(
         name=clean_name,
         path=Path(clean_path).expanduser(),
@@ -551,13 +690,18 @@ def upsert_repo_in_config(
         repo_check_cmd=str(repo_check_cmd or "").strip(),
         build_hint=str(build_hint or "").strip(),
         env=clean_env,
+        init_submodules=eff_init_submodules,
+        seed_source=eff_seed_source,
+        seed_copy_cow=eff_seed_copy_cow,
+        seed_symlinks=eff_seed_symlinks,
+        pool_size=eff_pool_size,
+        pool_overflow=eff_pool_overflow,
+        pool_preserve=eff_pool_preserve,
     )
 
-    ensure_default_config(cfg.config_path)
     raw = cfg.config_path.read_text(encoding="utf-8")
     blocks = _parse_toml_blocks(raw)
 
-    old_name = str(original_name or "").strip()
     names_to_replace = {clean_name}
     if old_name:
         names_to_replace.add(old_name)
@@ -589,3 +733,304 @@ def upsert_repo_in_config(
     new_text = re.sub(r"\n{3,}", "\n\n", "".join(out_chunks)).rstrip() + "\n"
     _write_validated_config(cfg, new_text)
     return cfg.repos[clean_name]
+
+
+VALID_BALANCE_STRATEGIES = ("least_loaded", "round_robin", "account_first")
+VALID_PROFILE_TIERS = ("", "hard-think", "think", "exec")
+EDITABLE_FLEET_ROLE_KEYS = (
+    "coordinator_profile",
+    "planner_profile",
+    "simple_planner_profile",
+    "reviewer_profile",
+    "qa_profile",
+)
+_TOML_KV_LINE_RE = re.compile(r"^(\s*)([A-Za-z0-9_-]+)\s*=(.*)$")
+
+
+def _format_toml_value(val: object) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        return str(val)
+    if isinstance(val, list):
+        return json.dumps([str(x) for x in val], ensure_ascii=False)
+    return json.dumps(str(val), ensure_ascii=False)
+
+
+def _bracket_delta(text: str) -> int:
+    """Count unbalanced square brackets outside strings/comments for multiline TOML arrays."""
+    delta = 0
+    in_quote: str | None = None
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\" and in_quote == '"':
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch == "#":
+            break
+        if ch in ('"', "'"):
+            in_quote = ch
+        elif ch == "[":
+            delta += 1
+        elif ch == "]":
+            delta -= 1
+    return delta
+
+
+def _upsert_toml_kv_in_block(lines: list[str], updates: dict[str, object]) -> list[str]:
+    """Update or insert key = value pairs inside a single TOML table block while preserving comments."""
+    if not updates:
+        return list(lines)
+    pending = dict(updates)
+    out: list[str] = []
+    skip_bracket_depth = 0
+    for idx, line in enumerate(lines):
+        if skip_bracket_depth > 0:
+            skip_bracket_depth += _bracket_delta(line)
+            continue
+        if idx == 0 and _TOML_SECTION_RE.match(line):
+            out.append(line)
+            continue
+        m = _TOML_KV_LINE_RE.match(line)
+        if m and m.group(2) in pending:
+            key = m.group(2)
+            val = pending.pop(key)
+            indent = m.group(1)
+            out.append(f"{indent}{key} = {_format_toml_value(val)}\n")
+            depth = _bracket_delta(m.group(3))
+            if depth > 0:
+                skip_bracket_depth = depth
+            continue
+        out.append(line)
+
+    if pending:
+        # Insert missing keys before trailing blank lines
+        insert_at = len(out)
+        while insert_at > 1 and not out[insert_at - 1].strip():
+            insert_at -= 1
+        if insert_at > 0 and not out[insert_at - 1].endswith("\n"):
+            out[insert_at - 1] = out[insert_at - 1] + "\n"
+        extra = [f"{k} = {_format_toml_value(v)}\n" for k, v in pending.items()]
+        out[insert_at:insert_at] = extra
+    return out
+
+
+def _clean_str_list(raw: object, *, exclude: str = "") -> list[str]:
+    if isinstance(raw, str):
+        items = [x.strip() for x in re.split(r"[\s,]+", raw) if x.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = [str(x).strip() for x in raw if str(x).strip()]
+    else:
+        items = []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item == exclude or item in seen:
+            continue
+        seen.add(item)
+        out.append(item)
+    return out
+
+
+def _coerce_nonneg_int(val: object, field_name: str, *, minimum: int = 0) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"{field_name} must be an integer >= {minimum}")
+    try:
+        num = int(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must be an integer >= {minimum}") from exc
+    if num < minimum:
+        raise ValueError(f"{field_name} must be >= {minimum}, got {num}")
+    return num
+
+
+def update_models_config(
+    cfg: FleetConfig,
+    *,
+    fleet_roles: dict[str, str] | None = None,
+    auth_pools: dict[str, dict[str, object]] | list[dict[str, object]] | None = None,
+    profiles: dict[str, dict[str, object]] | list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    """Update [fleet] role profiles, [auth_pools.*], and [profiles.*] in config.toml and hot-reload cfg."""
+    ensure_default_config(cfg.config_path)
+    raw = cfg.config_path.read_text(encoding="utf-8")
+    blocks = _parse_toml_blocks(raw)
+
+    # Normalize auth_pools updates into {name: updates_dict}
+    pool_updates: dict[str, dict[str, object]] = {}
+    if isinstance(auth_pools, list):
+        pool_items = [(str(item.get("name") or item.get("pool") or "").strip(), item) for item in auth_pools if isinstance(item, dict)]
+    elif isinstance(auth_pools, dict):
+        pool_items = [(str(k).strip(), v) for k, v in auth_pools.items() if isinstance(v, dict)]
+    else:
+        pool_items = []
+
+    for pname, pdata in pool_items:
+        if not pname or any(ch in pname for ch in ("\n", "\r", "[", "]")):
+            raise ValueError(f"Invalid auth_pool name: {pname!r}")
+        upd: dict[str, object] = {}
+        if "label" in pdata and pdata["label"] is not None:
+            upd["label"] = str(pdata["label"]).strip() or pname
+        if "max_concurrent" in pdata and pdata["max_concurrent"] is not None:
+            upd["max_concurrent"] = _coerce_nonneg_int(pdata["max_concurrent"], f"auth_pools.{pname}.max_concurrent", minimum=0)
+        if "cooldown_sec" in pdata and pdata["cooldown_sec"] is not None:
+            upd["cooldown_sec"] = _coerce_nonneg_int(pdata["cooldown_sec"], f"auth_pools.{pname}.cooldown_sec", minimum=0)
+        if "priority" in pdata and pdata["priority"] is not None:
+            if isinstance(pdata["priority"], bool):
+                raise ValueError(f"auth_pools.{pname}.priority must be an integer")
+            try:
+                upd["priority"] = int(pdata["priority"])  # type: ignore[arg-type]
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"auth_pools.{pname}.priority must be an integer") from exc
+        if upd:
+            pool_updates[pname] = upd
+
+    # Normalize profiles updates into {name: updates_dict}
+    profile_updates: dict[str, dict[str, object]] = {}
+    if isinstance(profiles, list):
+        prof_items = [(str(item.get("name") or "").strip(), item) for item in profiles if isinstance(item, dict)]
+    elif isinstance(profiles, dict):
+        prof_items = [(str(k).strip(), v) for k, v in profiles.items() if isinstance(v, dict)]
+    else:
+        prof_items = []
+
+    known_pools = set(cfg.auth_pools.keys()) | set(pool_updates.keys())
+    known_profiles = set(cfg.profiles.keys())
+
+    for pr_name, pr_data in prof_items:
+        if not pr_name or pr_name not in known_profiles:
+            raise ValueError(f"Unknown model profile: {pr_name!r}")
+        upd = {}
+        if "label" in pr_data and pr_data["label"] is not None:
+            lbl = str(pr_data["label"]).strip()
+            if not lbl:
+                raise ValueError(f"profiles.{pr_name}.label cannot be empty")
+            upd["label"] = lbl
+        if "tier" in pr_data and pr_data["tier"] is not None:
+            tier = str(pr_data["tier"]).strip().lower()
+            if tier not in VALID_PROFILE_TIERS:
+                raise ValueError(f"Invalid tier for {pr_name!r}: {tier!r}. Expected one of {VALID_PROFILE_TIERS}")
+            upd["tier"] = tier
+        if "auth_pool" in pr_data and pr_data["auth_pool"] is not None:
+            ap = str(pr_data["auth_pool"]).strip()
+            if ap and ap not in known_pools:
+                raise ValueError(f"Unknown auth_pool {ap!r} referenced by profile {pr_name!r}")
+            upd["auth_pool"] = ap
+        if "max_concurrent" in pr_data and pr_data["max_concurrent"] is not None:
+            upd["max_concurrent"] = _coerce_nonneg_int(pr_data["max_concurrent"], f"profiles.{pr_name}.max_concurrent", minimum=0)
+        if "weight" in pr_data and pr_data["weight"] is not None:
+            upd["weight"] = _coerce_nonneg_int(pr_data["weight"], f"profiles.{pr_name}.weight", minimum=1)
+        if "balance_strategy" in pr_data and pr_data["balance_strategy"] is not None:
+            strat = str(pr_data["balance_strategy"]).strip().lower()
+            if strat not in VALID_BALANCE_STRATEGIES:
+                raise ValueError(
+                    f"Invalid balance_strategy for {pr_name!r}: {strat!r}. Expected one of {VALID_BALANCE_STRATEGIES}"
+                )
+            upd["balance_strategy"] = strat
+        for list_field in ("balance_with", "fallback_profiles", "spillover_from"):
+            if list_field in pr_data and pr_data[list_field] is not None:
+                cleaned = _clean_str_list(pr_data[list_field], exclude=pr_name)
+                unknown_refs = [x for x in cleaned if x not in known_profiles]
+                if unknown_refs:
+                    raise ValueError(
+                        f"Profile {pr_name!r} {list_field} references unknown profile(s): {', '.join(unknown_refs)}"
+                    )
+                upd[list_field] = cleaned
+        if "description" in pr_data and pr_data["description"] is not None:
+            upd["description"] = str(pr_data["description"]).strip()
+        if "args" in pr_data and pr_data["args"] is not None:
+            if not isinstance(pr_data["args"], list):
+                raise ValueError(f"profiles.{pr_name}.args must be a list of strings")
+            upd["args"] = [str(x) for x in pr_data["args"]]
+        if upd:
+            profile_updates[pr_name] = upd
+
+    # Normalize fleet role updates
+    role_updates: dict[str, object] = {}
+    if isinstance(fleet_roles, dict):
+        for rk, rv in fleet_roles.items():
+            key = str(rk).strip()
+            if key not in EDITABLE_FLEET_ROLE_KEYS:
+                raise ValueError(f"Unsupported fleet role key: {key!r}")
+            val = str(rv or "").strip()
+            if not val:
+                continue
+            if val not in known_profiles:
+                raise ValueError(f"Fleet role {key!r} references unknown profile: {val!r}")
+            role_updates[key] = val
+
+    # Apply updates across parsed TOML blocks
+    seen_pools: set[str] = set()
+    fleet_found = False
+    out_chunks: list[str] = []
+    last_pool_idx = -1
+
+    for path_segs, lines in blocks:
+        if path_segs == ["fleet"] and role_updates:
+            fleet_found = True
+            out_chunks.append("".join(_upsert_toml_kv_in_block(lines, role_updates)))
+            continue
+        if len(path_segs) == 2 and path_segs[0] == "auth_pools":
+            pname = path_segs[1]
+            if pname in pool_updates:
+                seen_pools.add(pname)
+                out_chunks.append("".join(_upsert_toml_kv_in_block(lines, pool_updates[pname])))
+            else:
+                out_chunks.append("".join(lines))
+            last_pool_idx = len(out_chunks) - 1
+            continue
+        if len(path_segs) == 2 and path_segs[0] == "profiles":
+            pr_name = path_segs[1]
+            if pr_name in profile_updates:
+                out_chunks.append("".join(_upsert_toml_kv_in_block(lines, profile_updates[pr_name])))
+            else:
+                out_chunks.append("".join(lines))
+            continue
+        out_chunks.append("".join(lines))
+
+    # Append any newly declared auth_pools that were not yet in config.toml
+    missing_pools = [p for p in pool_updates if p not in seen_pools]
+    for pname in missing_pools:
+        upd = pool_updates[pname]
+        k = _format_toml_key(pname)
+        blk_lines = [
+            f"[auth_pools.{k}]\n",
+            f"label = {_format_toml_value(upd.get('label', pname))}\n",
+            f"max_concurrent = {_format_toml_value(upd.get('max_concurrent', 20))}\n",
+            f"cooldown_sec = {_format_toml_value(upd.get('cooldown_sec', 600))}\n",
+            f"priority = {_format_toml_value(upd.get('priority', 10))}\n\n",
+        ]
+        blk_text = "".join(blk_lines)
+        if last_pool_idx >= 0:
+            if not out_chunks[last_pool_idx].endswith("\n\n"):
+                out_chunks[last_pool_idx] = out_chunks[last_pool_idx].rstrip("\n") + "\n\n"
+            out_chunks.insert(last_pool_idx + 1, blk_text)
+            last_pool_idx += 1
+        else:
+            out_chunks.append("\n" + blk_text)
+
+    if role_updates and not fleet_found:
+        blk = ["[fleet]\n", *(f"{k} = {_format_toml_value(v)}\n" for k, v in role_updates.items()), "\n"]
+        out_chunks.insert(0, "".join(blk))
+
+    new_text = re.sub(r"\n{3,}", "\n\n", "".join(out_chunks)).rstrip() + "\n"
+    _write_validated_config(cfg, new_text)
+    return {
+        "fleet_roles": {
+            "coordinator_profile": cfg.coordinator_profile,
+            "planner_profile": cfg.planner_profile,
+            "simple_planner_profile": cfg.simple_planner_profile,
+            "reviewer_profile": cfg.reviewer_profile,
+            "qa_profile": cfg.qa_profile,
+        },
+        "updated_pools": sorted(pool_updates.keys()),
+        "updated_profiles": sorted(profile_updates.keys()),
+    }

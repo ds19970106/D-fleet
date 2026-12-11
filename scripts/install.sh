@@ -18,7 +18,7 @@ Idempotent installer for herdr-fleet:
   - Checks Python >= 3.11, git, and herdr
   - Symlinks bin/herdr-fleet -> ~/.local/bin/herdr-fleet
   - Initializes ~/.config/herdr-fleet/config.toml from config/config.example.toml (never overwrites existing config)
-  - Copies Agent Skills (herdr-fleet, pstack-workflow) to ~/.agents/skills/
+  - Copies any bundled skills under skills/ (if present) to ~/.agents/skills/
   - Optionally installs and starts the macOS LaunchAgent Web dashboard
   - Optionally prints the rendered Herdr config snippet for ~/.config/herdr/config.toml
   - Runs `herdr-fleet init` and prints verification commands
@@ -170,22 +170,19 @@ else
   log "Edit ${CONFIG_FILE} to point [repos.*] and [profiles.*] at your local repositories and models."
 fi
 
-# 4. Install Agent Skills into ~/.agents/skills/ unless --no-skills
-if [[ "${INSTALL_SKILLS}" -eq 1 ]]; then
+# 4. Install any bundled Agent Skills under skills/ into ~/.agents/skills/ unless --no-skills
+if [[ "${INSTALL_SKILLS}" -eq 1 && -d "${INSTALL_DIR}/skills" ]]; then
   SKILLS_DST_ROOT="${HOME}/.agents/skills"
   mkdir -p "${SKILLS_DST_ROOT}"
-  for skill_name in herdr-fleet pstack-workflow; do
-    src_dir="${INSTALL_DIR}/skills/${skill_name}"
+  for src_dir in "${INSTALL_DIR}"/skills/*; do
+    [[ -d "${src_dir}" && -f "${src_dir}/SKILL.md" ]] || continue
+    skill_name="$(basename "${src_dir}")"
     dst_dir="${SKILLS_DST_ROOT}/${skill_name}"
-    if [[ -d "${src_dir}" ]]; then
-      mkdir -p "${dst_dir}"
-      cp -R "${src_dir}/." "${dst_dir}/"
-      log "Installed skill '${skill_name}' -> ${dst_dir}"
-    else
-      warn "Skill directory not found, skipping: ${src_dir}"
-    fi
+    mkdir -p "${dst_dir}"
+    cp -R "${src_dir}/." "${dst_dir}/"
+    log "Installed skill '${skill_name}' -> ${dst_dir}"
   done
-else
+elif [[ "${INSTALL_SKILLS}" -eq 0 ]]; then
   log "Skipping Agent Skills installation (--no-skills)."
 fi
 

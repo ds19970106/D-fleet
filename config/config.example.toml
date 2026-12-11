@@ -20,12 +20,14 @@ coordinator_profile = "architect"
 planner_profile = "architect"
 simple_planner_profile = "think-pro"
 reviewer_profile = "architect-fast"
+qa_profile = "architect"
 poll_interval_sec = 5
 auto_merge_integration = true
 auto_dispatch_on_report = true
 auto_close_done_agent = true
 auto_cleanup_done_worktree = true
 auto_review_test_plan = true
+auto_qa_design = true
 
 [guard]
 # Host admission guard (prevents swap thrashing or OOM pressure during high-concurrency runs).
