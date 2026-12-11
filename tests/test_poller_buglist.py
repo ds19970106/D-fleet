@@ -62,6 +62,7 @@ class FakeLarkRunner:
         self.records = records or {}
         self.calls: list[list[str]] = []
         self.write_calls: list[tuple[str, dict]] = []
+        self.wiki_nodes: dict[str, dict] = {}
         self.list_error: dict | None = None
         self.fail_next_status_upsert = False
         self.list_missing_comment = False
@@ -100,7 +101,11 @@ class FakeLarkRunner:
             ]
             if self.output_format == "matrix":
                 return _proc(_ok(self._matrix_payload(items)))
-            return _proc(_ok({"items": items, "has_more": False}))
+            offset = int(_flag_value(argv, "--offset") or 0)
+            limit = int(_flag_value(argv, "--limit") or len(items) or 1)
+            page = items[offset : offset + limit]
+            has_more = offset + len(page) < len(items)
+            return _proc(_ok({"items": page, "has_more": has_more}))
         if "+record-get" in argv:
             rid = _flag_value(argv, "--record-id")
             if rid not in self.records:
@@ -120,6 +125,13 @@ class FakeLarkRunner:
             self.write_calls.append((rid, payload))
             self.records.setdefault(rid, {}).update(payload)
             return _proc(_ok({"record": {"record_id": rid, "fields": dict(self.records[rid])}}))
+        if "wiki" in argv and "get_node" in argv:
+            params = json.loads(_flag_value(argv, "--params") or "{}")
+            token = str(params.get("token") or "")
+            payload = self.wiki_nodes.get(token)
+            if payload is None:
+                return _proc(_err(91402, f"node {token} not found", subtype="node"))
+            return _proc(payload)
         raise AssertionError(f"unexpected lark-cli invocation: {argv}")
 
     def write_args(self) -> list[list[str]]:
@@ -218,7 +230,7 @@ class BuglistPollerTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.addCleanup(self.tmp.cleanup)
 
-    def make_poller(self, **overrides) -> dict:
+    def make_poller(self, poller_id: str = POLLER_ID, **overrides) -> dict:
         config = {
             "mode": "native",
             "lark_cli_bin": "lark-cli",
@@ -237,7 +249,7 @@ class BuglistPollerTests(unittest.TestCase):
         }
         config.update(overrides)
         return self.db.upsert_poller(
-            POLLER_ID,
+            poller_id,
             "Feishu Bug Watcher",
             "feishu_buglist_watcher",
             config=config,
@@ -254,7 +266,9 @@ class BuglistPollerTests(unittest.TestCase):
         base.update(fields)
         return {rid: base}
 
-    def run_handler(self, poller: dict, runner, submit, *, merge_push=None, dry_run=False):
+    def run_handler(
+        self, poller: dict, runner, submit, *, merge_push=None, dry_run=False, poller_id=POLLER_ID
+    ):
         return handle_feishu_buglist_watcher(
             self.cfg,
             self.db,
@@ -266,7 +280,16 @@ class BuglistPollerTests(unittest.TestCase):
             merge_push_fn=merge_push or FakeMergePush(lambda: self.db),
         )
 
-    def run_engine_tick(self, poller: dict, runner, submit, *, merge_push=None, dry_run=False):
+    def run_engine_tick(
+        self,
+        poller: dict,
+        runner,
+        submit,
+        *,
+        merge_push=None,
+        dry_run=False,
+        poller_id=POLLER_ID,
+    ):
         merged = merge_push or FakeMergePush(lambda: self.db)
         with (
             mock.patch.object(poller_buglist, "_default_cmd_runner", runner),
@@ -274,7 +297,7 @@ class BuglistPollerTests(unittest.TestCase):
             mock.patch.object(poller_buglist, "_default_merge_push_fn", merged),
             mock.patch.object(poller_buglist, "_resolve_client", lambda cfg, client: object()),
         ):
-            return run_poller_once(self.cfg, self.db, POLLER_ID, dry_run=dry_run)
+            return run_poller_once(self.cfg, self.db, poller_id, dry_run=dry_run)
 
     # TC-01
     def test_native_full_closure_claim_dispatch_fix_and_write_back(self) -> None:
@@ -827,6 +850,360 @@ class BuglistPollerTests(unittest.TestCase):
         self.assertEqual(done["state"], "fixed")
         self.assertEqual(running["state"], "dispatched")
         self.assertIn("进行中", running["summary"])
+
+    # TC-S1-01
+    def test_base_url_in_url_or_base_token_both_resolve(self) -> None:
+        url = "https://qa.feishu.cn/base/baseA?view=viewA&table=tblA"
+        rid = "rec_url"
+        for channel in ("buglist_url", "buglist_base_token"):
+            with self.subTest(channel=channel):
+                config = {
+                    "buglist_base_token": "",
+                    "buglist_table_id": "",
+                    "buglist_view_id": "",
+                    "buglist_url": "",
+                }
+                config[channel] = url
+                self.make_poller(**config)
+                runner = FakeLarkRunner(self.bug(rid, 描述="联机同步已修复", 状态="已修复"))
+                submit = FakeSubmit()
+
+                result = self.run_handler(self.db.get_poller(POLLER_ID), runner, submit)
+
+                self.assertEqual(result.status, "ok", result)
+                self.assertEqual(result.items_scanned, 1)
+                list_calls = [c for c in runner.calls if "+record-list" in c]
+                self.assertEqual(len(list_calls), 1)
+                argv = list_calls[0]
+                self.assertEqual(_flag_value(argv, "--base-token"), "baseA")
+                self.assertEqual(_flag_value(argv, "--table-id"), "tblA")
+                self.assertEqual(_flag_value(argv, "--view-id"), "viewA")
+                self.assertEqual(runner.write_calls, [])
+                self.assertEqual(submit.calls, [])
+                self.assertEqual([c for c in runner.calls if "get_node" in c], [])
+
+    # TC-S1-02
+    def test_explicit_fields_win_and_legacy_config_still_works(self) -> None:
+        url = "https://qa.feishu.cn/wiki/nodeA?table=tblA&view=viewA"
+        cases = [
+            ({"buglist_table_id": "tableB"}, ("baseB", "tableB", "viewA")),
+            ({"buglist_view_id": "viewB"}, ("baseB", "tblA", "viewB")),
+        ]
+        for explicit, expected in cases:
+            with self.subTest(expected=expected):
+                config = {
+                    "buglist_url": url,
+                    "buglist_base_token": "baseB",
+                    "buglist_table_id": "",
+                    "buglist_view_id": "",
+                }
+                config.update(explicit)
+                self.make_poller(**config)
+                runner = FakeLarkRunner({})
+                submit = FakeSubmit()
+                result = self.run_handler(self.db.get_poller(POLLER_ID), runner, submit)
+                self.assertEqual(result.status, "ok", result)
+                self.assertEqual([c for c in runner.calls if "get_node" in c], [])
+                list_calls = [c for c in runner.calls if "+record-list" in c]
+                self.assertEqual(len(list_calls), 1)
+                argv = list_calls[0]
+                self.assertEqual(_flag_value(argv, "--base-token"), expected[0])
+                self.assertEqual(_flag_value(argv, "--table-id"), expected[1])
+                self.assertEqual(_flag_value(argv, "--view-id"), expected[2])
+
+        legacy = self.make_poller(
+            buglist_url="",
+            buglist_base_token="baseB",
+            buglist_table_id="tableB",
+            buglist_view_id="",
+        )
+        runner = FakeLarkRunner({})
+        submit = FakeSubmit()
+        result = self.run_handler(legacy, runner, submit)
+        self.assertEqual(result.status, "ok", result)
+        list_calls = [c for c in runner.calls if "+record-list" in c]
+        self.assertEqual(len(list_calls), 1)
+        argv = list_calls[0]
+        self.assertEqual(_flag_value(argv, "--base-token"), "baseB")
+        self.assertEqual(_flag_value(argv, "--table-id"), "tableB")
+        self.assertNotIn("--view-id", argv)
+
+    # TC-S1-03
+    def test_missing_config_fails_closed_names_fields_and_recovers(self) -> None:
+        cases = [
+            (
+                "empty",
+                {"buglist_base_token": "", "buglist_table_id": "", "owner_open_id": ""},
+                ["buglist_base_token", "buglist_table_id", "owner_open_id"],
+            ),
+            (
+                "no_source",
+                {"buglist_base_token": "", "buglist_table_id": "tblX", "owner_open_id": "ou_self"},
+                ["buglist_base_token"],
+            ),
+            (
+                "wiki_no_owner",
+                {
+                    "buglist_base_token": "",
+                    "buglist_url": "https://qa.feishu.cn/wiki/nodeA?table=tblA",
+                    "buglist_table_id": "",
+                    "owner_open_id": "",
+                },
+                ["owner_open_id"],
+            ),
+            (
+                "wiki_no_table",
+                {
+                    "buglist_base_token": "",
+                    "buglist_url": "https://qa.feishu.cn/wiki/nodeA",
+                    "buglist_table_id": "",
+                    "owner_open_id": "ou_self",
+                },
+                ["buglist_table_id"],
+            ),
+        ]
+        for name, overrides, expected_missing in cases:
+            with self.subTest(name=name):
+                config = {
+                    "buglist_base_token": "",
+                    "buglist_url": "",
+                    "buglist_table_id": "",
+                    "owner_open_id": "",
+                }
+                config.update(overrides)
+                self.make_poller(**config)
+                calls: list[list[str]] = []
+
+                def runner(argv, *, timeout=60.0):
+                    calls.append(argv)
+                    raise AssertionError("must not call lark-cli when config is incomplete")
+
+                submit = FakeSubmit()
+                result = self.run_engine_tick(self.db.get_poller(POLLER_ID), runner, submit)
+                self.assertFalse(result["ok"], result)
+                self.assertEqual(result["status"], "error")
+                self.assertEqual(calls, [])
+                self.assertEqual(submit.calls, [])
+                self.assertEqual(result["new_findings"], 0)
+                self.assertEqual(self.db.list_poller_findings(POLLER_ID), [])
+
+                stored = self.db.get_poller(POLLER_ID)
+                error = stored["last_error"]
+                self.assertIn(
+                    "缺少必填配置: " + ", ".join(expected_missing), error
+                )
+                display = poller_buglist.build_buglist_watcher_display(
+                    stored, {}, self.db.list_poller_findings(POLLER_ID)
+                )
+                hint = display["action_hint"]
+                self.assertIn("herdr-fleet poller add feishu-buglist-watcher", hint)
+                for token in (
+                    "buglist_base_token",
+                    "buglist_url",
+                    "buglist_table_id",
+                    "owner_open_id",
+                ):
+                    self.assertIn(token, hint)
+
+        recovered = self.make_poller(
+            buglist_base_token="bascn_fixed",
+            buglist_url="",
+            buglist_table_id="tblX",
+            owner_open_id="ou_self",
+        )
+        runner = FakeLarkRunner({})
+        submit = FakeSubmit()
+        result = self.run_engine_tick(recovered, runner, submit)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len([c for c in runner.calls if "+record-list" in c]), 1)
+        stored = self.db.get_poller(POLLER_ID)
+        display = poller_buglist.build_buglist_watcher_display(stored, {}, [])
+        self.assertEqual(display["action_hint"], "")
+
+    # TC-S1-04
+    def test_wiki_resolution_cached_across_connections_and_invalidated_on_switch(self) -> None:
+        self.make_poller(
+            buglist_base_token="",
+            buglist_url="https://qa.feishu.cn/wiki/nodeA?table=tblA&view=viewA",
+            buglist_table_id="",
+            buglist_view_id="",
+            owner_open_id="ou_self",
+            lark_as="bot",
+        )
+        runner = FakeLarkRunner({})
+        runner.wiki_nodes["nodeA"] = _ok(
+            {"node": {"obj_type": "bitable", "obj_token": "bascn_nodeA"}}
+        )
+        submit = FakeSubmit()
+        for _ in range(100):
+            conn_db = FleetDB(self.cfg.db_path)
+            try:
+                with (
+                    mock.patch.object(poller_buglist, "_default_cmd_runner", runner),
+                    mock.patch.object(poller_buglist, "_default_submit_fn", submit),
+                    mock.patch.object(
+                        poller_buglist, "_default_merge_push_fn", FakeMergePush(lambda: conn_db)
+                    ),
+                    mock.patch.object(
+                        poller_buglist, "_resolve_client", lambda cfg, client: object()
+                    ),
+                ):
+                    tick = run_poller_once(self.cfg, conn_db, POLLER_ID)
+            finally:
+                conn_db.close()
+            self.assertTrue(tick["ok"], tick)
+
+        wiki_calls = [c for c in runner.calls if "get_node" in c]
+        self.assertEqual(len(wiki_calls), 1)
+        self.assertEqual(json.loads(_flag_value(wiki_calls[0], "--params")), {"token": "nodeA"})
+        self.assertEqual(_flag_value(wiki_calls[0], "--as"), "bot")
+        list_calls = [c for c in runner.calls if "+record-list" in c]
+        self.assertEqual(len(list_calls), 100)
+        for argv in list_calls:
+            self.assertEqual(_flag_value(argv, "--base-token"), "bascn_nodeA")
+            self.assertEqual(_flag_value(argv, "--table-id"), "tblA")
+            self.assertEqual(_flag_value(argv, "--view-id"), "viewA")
+
+        self.make_poller(
+            buglist_base_token="",
+            buglist_url="https://qa.feishu.cn/wiki/nodeB?table=tblB",
+            buglist_table_id="",
+            buglist_view_id="",
+            owner_open_id="ou_self",
+            lark_as="bot",
+        )
+        runner.wiki_nodes["nodeB"] = _ok(
+            {"node": {"obj_type": "bitable", "obj_token": "bascn_nodeB"}}
+        )
+        tick = self.run_engine_tick(self.db.get_poller(POLLER_ID), runner, submit)
+        self.assertTrue(tick["ok"], tick)
+        wiki_calls = [c for c in runner.calls if "get_node" in c]
+        self.assertEqual(len(wiki_calls), 2)
+        self.assertEqual(json.loads(_flag_value(wiki_calls[-1], "--params")), {"token": "nodeB"})
+        last_list = [c for c in runner.calls if "+record-list" in c][-1]
+        self.assertEqual(_flag_value(last_list, "--base-token"), "bascn_nodeB")
+        self.assertEqual(_flag_value(last_list, "--table-id"), "tblB")
+        self.assertNotIn("--view-id", last_list)
+
+    # TC-S1-05
+    def test_wiki_resolution_failures_are_distinguished_and_retried(self) -> None:
+        cases = [
+            ("auth", _err(99991663, "invalid access token"), "auth_required"),
+            ("docx", _ok({"node": {"obj_type": "docx", "obj_token": "doccn_x"}}), "error"),
+            ("missing_obj", _ok({"node": {"obj_type": "bitable"}}), "error"),
+        ]
+        for name, first_payload, expected_status in cases:
+            with self.subTest(name=name):
+                poller_id = f"bugwatch_{name}"
+                self.make_poller(
+                    poller_id=poller_id,
+                    buglist_base_token="https://qa.feishu.cn/wiki/nodeX?table=tblX",
+                    buglist_url="",
+                    buglist_table_id="",
+                    buglist_view_id="",
+                    owner_open_id="ou_self",
+                    lark_as="bot",
+                )
+                runner = FakeLarkRunner({})
+                runner.wiki_nodes["nodeX"] = first_payload
+                submit = FakeSubmit()
+
+                first = self.run_engine_tick(
+                    self.db.get_poller(poller_id), runner, submit, poller_id=poller_id
+                )
+                self.assertEqual(first["status"], expected_status, first)
+                self.assertEqual(len([c for c in runner.calls if "get_node" in c]), 1)
+                self.assertEqual([c for c in runner.calls if "+record-list" in c], [])
+                self.assertEqual(runner.write_calls, [])
+                self.assertEqual(submit.calls, [])
+                stored = self.db.get_poller(poller_id)
+                self.assertNotIn(
+                    "wiki_base_tokens", stored["cursor"] if isinstance(stored["cursor"], dict) else {}
+                )
+                if expected_status == "auth_required":
+                    display = poller_buglist.build_buglist_watcher_display(
+                        stored, {}, self.db.list_poller_findings(poller_id)
+                    )
+                    self.assertIn("lark-cli auth login", display["action_hint"])
+
+                runner.wiki_nodes["nodeX"] = _ok(
+                    {"node": {"obj_type": "bitable", "obj_token": f"bascn_{name}"}}
+                )
+                second = self.run_engine_tick(
+                    self.db.get_poller(poller_id), runner, submit, poller_id=poller_id
+                )
+                self.assertTrue(second["ok"], second)
+                list_calls = [c for c in runner.calls if "+record-list" in c]
+                self.assertEqual(len(list_calls), 1)
+                self.assertEqual(
+                    _flag_value(list_calls[0], "--base-token"), f"bascn_{name}"
+                )
+                stored = self.db.get_poller(poller_id)
+                self.assertEqual(
+                    stored["cursor"]["wiki_base_tokens"]["nodeX"], f"bascn_{name}"
+                )
+
+    # TC-S1-06
+    def test_full_page_scan_and_dry_run_cursor_boundary(self) -> None:
+        self.make_poller(
+            buglist_base_token="",
+            buglist_url="https://qa.feishu.cn/wiki/nodeA?table=tblA&view=viewA",
+            buglist_table_id="",
+            buglist_view_id="",
+            owner_open_id="ou_self",
+            lark_as="bot",
+        )
+        records = {
+            f"rec_{idx}": {"描述": "已修复", "注释": "", "负责人": [], "状态": "已修复"}
+            for idx in range(4000)
+        }
+        runner = FakeLarkRunner(records)
+        runner.wiki_nodes["nodeA"] = _ok(
+            {"node": {"obj_type": "bitable", "obj_token": "bascn_nodeA"}}
+        )
+        submit = FakeSubmit()
+        before = self.db.get_poller(POLLER_ID)
+
+        dry = self.run_engine_tick(before, runner, submit, dry_run=True)
+        self.assertTrue(dry["ok"], dry)
+        self.assertEqual(dry["items_scanned"], 4000)
+        self.assertFalse(dry["cursor_advanced"])
+        dry_wiki = [c for c in runner.calls if "get_node" in c]
+        dry_lists = [c for c in runner.calls if "+record-list" in c]
+        self.assertEqual(len(dry_wiki), 1)
+        self.assertEqual(len(dry_lists), 20)
+        self.assertEqual(
+            [int(_flag_value(c, "--offset")) for c in dry_lists],
+            [200 * idx for idx in range(20)],
+        )
+        self.assertEqual(runner.write_calls, [])
+        self.assertEqual(submit.calls, [])
+        stored_after_dry = self.db.get_poller(POLLER_ID)
+        self.assertEqual(stored_after_dry["run_count"], before["run_count"])
+        self.assertEqual(stored_after_dry["cursor"], before["cursor"])
+        runs_after_dry = self.db.list_poller_runs(POLLER_ID, 10)
+        self.assertEqual(len(runs_after_dry), 1)
+        self.assertEqual(runs_after_dry[0]["status"], "dry_run")
+
+        normal = self.run_engine_tick(self.db.get_poller(POLLER_ID), runner, submit)
+        self.assertTrue(normal["ok"], normal)
+        self.assertEqual(normal["items_scanned"], 4000)
+        self.assertTrue(normal["cursor_advanced"])
+        all_wiki = [c for c in runner.calls if "get_node" in c]
+        all_lists = [c for c in runner.calls if "+record-list" in c]
+        self.assertEqual(len(all_wiki), 2)
+        self.assertEqual(len(all_lists), 40)
+        self.assertEqual(
+            [int(_flag_value(c, "--offset")) for c in all_lists[20:]],
+            [200 * idx for idx in range(20)],
+        )
+        self.assertEqual(runner.write_calls, [])
+        self.assertEqual(submit.calls, [])
+        stored_after_normal = self.db.get_poller(POLLER_ID)
+        self.assertEqual(stored_after_normal["run_count"], before["run_count"] + 1)
+        self.assertEqual(
+            stored_after_normal["cursor"]["wiki_base_tokens"]["nodeA"], "bascn_nodeA"
+        )
 
 
 if __name__ == "__main__":
