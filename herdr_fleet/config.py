@@ -291,6 +291,22 @@ def _gemini_family(model: str) -> str:
     return family if suffix in _GEMINI_LEVELS.get(family, ()) else ""
 
 
+def _pi_model_without_thinking(model: str) -> str:
+    base, _, suffix = model.rpartition(":")
+    return base if suffix in _PI_LEVELS else model
+
+
+def _is_pi_openrouter_deepseek_flash(args: list[str]) -> bool:
+    model = _pi_model_without_thinking(_last_arg_value(args, ("--model",)).strip()).lower()
+    provider = _last_arg_value(args, ("--provider",)).lower()
+    # Pi can resolve the unqualified deepseek/ model ID through multiple providers.
+    if not provider and model.startswith("openrouter/"):
+        provider = "openrouter"
+    return provider == "openrouter" and model.removeprefix("openrouter/") in (
+        "deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash:batch",
+    )
+
+
 def thinking_level_options(profile: ProfileConfig) -> list[str]:
     """Ordered choices for a new session, using only the loaded profile."""
     model = _last_arg_value(profile.args, ("--model", "-m"))
@@ -298,6 +314,9 @@ def thinking_level_options(profile: ProfileConfig) -> list[str]:
         return list(_GEMINI_LEVELS.get(_gemini_family(model), ("none", "low", "medium", "high", "xhigh", "max")))
     if profile.kind not in ("codex", "pi"):
         return []
+    if profile.kind == "pi" and _is_pi_openrouter_deepseek_flash(profile.args):
+        # Pi's OpenRouter declaration disables minimal, medium, and xhigh.
+        return ["off", "low", "high", "max"]
     slug = model.rsplit("/", 1)[-1].split(":", 1)[0]
     if slug in ("gpt-6.2-astra", "gpt-6.2-sol"):
         if profile.kind == "codex":
@@ -366,10 +385,13 @@ def profile_args_with_thinking_level(profile: ProfileConfig) -> list[str]:
                 args[stop - 1] = selected if stop - start == 2 else f"{flag}={selected}"
         override = ["--effort", level]
     elif profile.kind == "pi":
-        for start, stop, _, model in reversed(list(_profile_arg_values(args, ("--model",)))):
-            base, sep, suffix = model.rpartition(":")
-            if sep and suffix in _PI_LEVELS:
-                args[start:stop] = ["--model", base]
+        # Pi requires split provider/model flags when launching this override.
+        split_equals = _is_pi_openrouter_deepseek_flash(args)
+        flags = ("--model", "--provider") if split_equals else ("--model",)
+        for start, stop, flag, value in reversed(list(_profile_arg_values(args, flags))):
+            effective = _pi_model_without_thinking(value) if flag == "--model" else value
+            if effective != value or (split_equals and stop - start == 1):
+                args[start:stop] = [flag, effective]
         override = ["--thinking", level]
     else:
         override = ["-c", f"model_reasoning_effort={level}"]

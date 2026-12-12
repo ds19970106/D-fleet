@@ -149,6 +149,63 @@ class ThinkingLevelTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "thinking_level"):
                 self.reload()
 
+    def test_pi_openrouter_deepseek_uses_only_levels_retained_by_pi(self):
+        model = "deepseek/deepseek-v4.1-flash"
+        cases = [
+            (["--provider", "openrouter", "--model", model, "--thinking", "medium"],
+             ["--provider", "openrouter", "--model", model]),
+            (["--provider=openrouter", f"--model={model}:medium"],
+             ["--provider", "openrouter", "--model", model]),
+            ([f"--model=openrouter/{model}", "--thinking=medium"],
+             ["--model", f"openrouter/{model}"]),
+            (["--model", "openrouter/deepseek-v4.1-flash:medium"],
+             ["--model", "openrouter/deepseek-v4.1-flash"]),
+            (["--provider", "openrouter", "--model", "deepseek-v4.1-flash:medium"],
+             ["--provider", "openrouter", "--model", "deepseek-v4.1-flash"]),
+            (["--provider", "openrouter", "--model", f"openrouter/{model}:batch:medium"],
+             ["--provider", "openrouter", "--model", f"openrouter/{model}:batch"]),
+        ]
+        for args, overrides in cases:
+            with self.subTest(args=args):
+                self.load_profiles([("flash", "pi", args)])
+                profile = self.cfg.profiles["flash"]
+                self.assertEqual(thinking_level_options(profile), ["off", "low", "high", "max"])
+                self.assertEqual(inherited_thinking_level(profile), "medium")
+                self.assertEqual(self.build("flash"), args)
+
+                self.set_level("flash", "high")
+                self.reload()
+                self.assertEqual(self.build("flash"), [*overrides, "--thinking", "high"])
+                before = self.path.read_bytes()
+                for unsupported in ("minimal", "medium", "xhigh"):
+                    with self.assertRaisesRegex(ValueError, "thinking_level"):
+                        self.set_level("flash", unsupported)
+                    self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(self.cfg.profiles["flash"].thinking_level, "high")
+
+                self.set_level("flash", "")
+                self.reload()
+                self.assertEqual(self.build("flash"), args)
+                self.path.write_text(before.decode().replace('thinking_level = "high"', 'thinking_level = "medium"'))
+                with self.assertRaisesRegex(ValueError, "thinking_level"):
+                    self.reload()
+
+    def test_pi_openrouter_deepseek_requires_the_matching_provider_and_model(self):
+        model = "deepseek/deepseek-v4.1-flash"
+        cases = [
+            ("codex", ["--provider", "openrouter", "-m", model], ["low", "medium", "high", "max"]),
+            ("pi", ["--model", model], ["low", "medium", "high", "max"]),
+            ("pi", ["--provider", "vercel-ai-gateway", "--model", model], ["low", "medium", "high", "max"]),
+            ("pi", ["--provider", "openrouter", "--model", "other/deepseek-v4.1-flash"], ["low", "medium", "high", "max"]),
+            ("pi", ["--provider", "lumina", "--model", f"openrouter/{model}"], ["low", "medium", "high", "max"]),
+            ("pi", ["--provider", "openrouter", "--model", "deepseek/deepseek-v4-flash"],
+             ["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+        ]
+        self.load_profiles([(f"p{i}", kind, args) for i, (kind, args, _) in enumerate(cases)])
+        for i, (kind, args, levels) in enumerate(cases):
+            with self.subTest(kind=kind, args=args):
+                self.assertEqual(thinking_level_options(self.cfg.profiles[f"p{i}"]), levels)
+
     def test_tc06_1000_loaded_profile_launches(self):
         fixtures = [
             ("codex", ["-m", "gpt-6.2-astra"], "ultra"),
