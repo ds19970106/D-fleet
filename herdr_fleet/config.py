@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import json
 import os
 import re
@@ -256,6 +258,151 @@ class ProfileConfig:
     fallback_profiles: list[str] = field(default_factory=list)
     weight: int = 1
     description: str = ""
+    thinking_level: str = ""
+
+
+_GEMINI_LEVELS = {
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-carbon": ("low", "medium", "high"),
+}
+_PI_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _profile_arg_values(args: list[str], flags: tuple[str, ...]) -> Iterator[tuple[int, int, str, str]]:
+    """Yield (start, stop, flag, value) for split and equals-form options."""
+    i = 0
+    while i < len(args) and args[i] != "--":
+        flag, sep, value = args[i].partition("=")
+        if flag in flags:
+            if sep:
+                yield i, i + 1, flag, value
+            elif i + 1 < len(args) and not args[i + 1].startswith("-"):
+                yield i, i + 2, flag, args[i + 1]
+                i += 1
+        i += 1
+
+
+def _last_arg_value(args: list[str], flags: tuple[str, ...]) -> str:
+    result = ""
+    for _, _, _, value in _profile_arg_values(args, flags):
+        result = value
+    return result
+
+
+def _gemini_family(model: str) -> str:
+    family, _, suffix = model.rpartition("-")
+    if model in _GEMINI_LEVELS:
+        return model
+    return family if suffix in _GEMINI_LEVELS.get(family, ()) else ""
+
+
+def _pi_model_without_thinking(model: str) -> str:
+    base, _, suffix = model.rpartition(":")
+    return base if suffix in _PI_LEVELS else model
+
+
+def _is_pi_openrouter_deepseek_flash(args: list[str]) -> bool:
+    model = _pi_model_without_thinking(_last_arg_value(args, ("--model",)).strip()).lower()
+    provider = _last_arg_value(args, ("--provider",)).lower()
+    # Pi can resolve the unqualified deepseek/ model ID through multiple providers.
+    if not provider and model.startswith("openrouter/"):
+        provider = "openrouter"
+    return provider == "openrouter" and model.removeprefix("openrouter/") in (
+        "deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash:batch",
+    )
+
+
+def thinking_level_options(profile: ProfileConfig) -> list[str]:
+    """Ordered choices for a new session, using only the loaded profile."""
+    model = _last_arg_value(profile.args, ("--model", "-m"))
+    if profile.kind == "agy":
+        return list(_GEMINI_LEVELS.get(_gemini_family(model), ("none", "low", "medium", "high", "xhigh", "max")))
+    if profile.kind not in ("codex", "pi"):
+        return []
+    if profile.kind == "pi" and _is_pi_openrouter_deepseek_flash(profile.args):
+        # Pi's OpenRouter declaration disables minimal, medium, and xhigh.
+        return ["off", "low", "high", "max"]
+    slug = model.rsplit("/", 1)[-1].split(":", 1)[0]
+    if slug in ("gpt-6.2-astra", "gpt-6.2-sol"):
+        if profile.kind == "codex":
+            return ["low", "medium", "high", "xhigh", "max", "ultra"]
+        # The Lumina Pi model declaration clamps requests above high.
+        provider = model.partition("/")[0] if "/" in model else _last_arg_value(profile.args, ("--provider",))
+        if provider == "lumina":
+            return ["low", "medium", "high"]
+        return ["low", "medium", "high", "xhigh", "max"]
+    if slug == "deepseek-v4.1-flash":
+        return ["low", "medium", "high", "max"]
+    if profile.kind == "pi":
+        return list(_PI_LEVELS)
+    return ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+
+
+def _effort_args(profile: ProfileConfig) -> Iterator[tuple[int, int, str]]:
+    flags = {"codex": ("-c", "--config"), "agy": ("--effort",), "pi": ("--thinking",)}
+    for start, stop, _, value in _profile_arg_values(profile.args, flags.get(profile.kind, ())):
+        if profile.kind == "codex":
+            key, sep, value = value.partition("=")
+            if not sep or key.strip() != "model_reasoning_effort":
+                continue
+            value = value.strip().strip("\"'")
+        yield start, stop, value
+
+
+def inherited_thinking_level(profile: ProfileConfig) -> str:
+    """Return the level named by the profile's original args, or empty for client default."""
+    model = _last_arg_value(profile.args, ("--model", "-m"))
+    level = ""
+    for _, _, value in _effort_args(profile):
+        level = value
+    family = _gemini_family(model)
+    if profile.kind == "agy" and family and model != family:
+        suffix = model.removeprefix(family + "-")
+        return suffix if not level or level == suffix else ""
+    _, sep, suffix = model.rpartition(":")
+    if not level and profile.kind == "pi" and sep and suffix in _PI_LEVELS:
+        return suffix
+    return level
+
+
+def _validate_thinking_level(profile: ProfileConfig) -> None:
+    level = profile.thinking_level
+    if not isinstance(level, str) or (level and level not in thinking_level_options(profile)):
+        raise ValueError(f"Unsupported thinking_level {level!r} for profile {profile.name!r}")
+
+
+def profile_args_with_thinking_level(profile: ProfileConfig) -> list[str]:
+    args = list(profile.args)
+    level = profile.thinking_level
+    if not level:
+        return args
+    _validate_thinking_level(profile)
+    for start, stop, _ in reversed(list(_effort_args(profile))):
+        del args[start:stop]
+    if profile.kind == "agy":
+        # agy rejects a suffixed model paired with a conflicting --effort.
+        models = list(_profile_arg_values(args, ("--model",)))
+        if models:
+            start, stop, flag, model = models[-1]
+            family = _gemini_family(model)
+            if family:
+                selected = f"{family}-{level}"
+                args[stop - 1] = selected if stop - start == 2 else f"{flag}={selected}"
+        override = ["--effort", level]
+    elif profile.kind == "pi":
+        # Pi requires split provider/model flags when launching this override.
+        split_equals = _is_pi_openrouter_deepseek_flash(args)
+        flags = ("--model", "--provider") if split_equals else ("--model",)
+        for start, stop, flag, value in reversed(list(_profile_arg_values(args, flags))):
+            effective = _pi_model_without_thinking(value) if flag == "--model" else value
+            if effective != value or (split_equals and stop - start == 1):
+                args[start:stop] = [flag, effective]
+        override = ["--thinking", level]
+    else:
+        override = ["-c", f"model_reasoning_effort={level}"]
+    end = args.index("--") if "--" in args else len(args)
+    args[end:end] = override
+    return args
 
 
 @dataclass
@@ -410,7 +557,9 @@ def load_config(
             fallback_profiles=[str(x) for x in (sec.get("fallback_profiles") or [])],
             weight=max(1, int(sec.get("weight", 1))),
             description=str(sec.get("description", "")),
+            thinking_level=sec.get("thinking_level", ""),
         )
+        _validate_thinking_level(profiles[name])
 
     guard_sec = raw.get("guard", {})
     guard = GuardThresholds(
@@ -554,13 +703,17 @@ def _render_repo_toml_block(repo: RepoConfig) -> str:
 
 
 def _write_validated_config(cfg: FleetConfig, new_text: str) -> None:
-    # Validate TOML before overwriting config.toml
-    tomllib.loads(new_text)
     cfg.config_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cfg.config_path.with_suffix(".toml.tmp")
-    tmp_path.write_text(new_text, encoding="utf-8")
-    tmp_path.replace(cfg.config_path)
-    fresh = load_config(cfg.config_path, cfg.state_dir)
+    # Validate the final args and level together before publishing either change.
+    with NamedTemporaryFile(dir=cfg.config_path.parent, delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        tmp_path.write_text(new_text, encoding="utf-8")
+        fresh = load_config(tmp_path, cfg.state_dir)
+        tmp_path.chmod(cfg.config_path.stat().st_mode & 0o777)
+        tmp_path.replace(cfg.config_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
     cfg.repos = fresh.repos
     cfg.auth_pools = fresh.auth_pools
     cfg.profiles = fresh.profiles
@@ -955,6 +1108,10 @@ def update_models_config(
             if not isinstance(pr_data["args"], list):
                 raise ValueError(f"profiles.{pr_name}.args must be a list of strings")
             upd["args"] = [str(x) for x in pr_data["args"]]
+        if "thinking_level" in pr_data:
+            if not isinstance(pr_data["thinking_level"], str):
+                raise ValueError(f"profiles.{pr_name}.thinking_level must be a string")
+            upd["thinking_level"] = pr_data["thinking_level"]
         if upd:
             profile_updates[pr_name] = upd
 

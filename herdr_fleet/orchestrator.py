@@ -47,7 +47,7 @@ def _dispatch_file_lock(cfg: FleetConfig, *, blocking: bool = True) -> Iterator[
         fh.close()
 
 from .acceptance_gate import AcceptanceGateError, validate_task_level_acceptance
-from .config import FleetConfig, ProfileConfig, RepoConfig
+from .config import FleetConfig, ProfileConfig, RepoConfig, profile_args_with_thinking_level
 from .contexts import (
     build_planner_context_bundle,
     build_qa_context_bundle,
@@ -456,8 +456,8 @@ def _build_effective_agent_args(
     cwd: Path,
 ) -> list[str]:
     """Build CLI args for launching an agent cleanly without interactive trust prompts or dead plugins."""
-    args = list(profile.args)
-    if profile.kind == "agy" and "--settings" not in args:
+    args = profile_args_with_thinking_level(profile)
+    if profile.kind == "agy" and not any(arg.split("=", 1)[0] == "--settings" for arg in args):
         cfg.briefs_dir.mkdir(parents=True, exist_ok=True)
         settings_path = cfg.briefs_dir / f"{sanitize_slug(agent_name, 32)}.agy-settings.json"
         trusted = list(dict.fromkeys([str(cwd), str(Path.home())]))
