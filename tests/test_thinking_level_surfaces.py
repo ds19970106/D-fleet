@@ -315,6 +315,112 @@ class HttpThinkingLevelTests(SurfaceTestBase):
         self.assertEqual(self.profile(config, "sol")["thinking_level"], "xhigh")
 
 
+    def _atomic_write(self, text: str) -> None:
+        tmp = self.config_path.with_name(self.config_path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, self.config_path)
+
+    def test_tc13_running_server_sees_external_cli_thinking_level(self) -> None:
+        port = self.start_server()
+        _, config = self.request("GET", port, "/api/models/config")
+        self.assertEqual(self.profile(config, "sol")["thinking_level"], "")
+
+        proc = self.cli("models", "set-profile", "sol", "--thinking-level", "low")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.profile(self.cli_show(), "sol")["thinking_level"], "low")
+        self.assertEqual(
+            load_config(self.config_path, self.state_dir).profiles["sol"].thinking_level, "low"
+        )
+
+        with patch("herdr_fleet.web_server.load_config", wraps=load_config) as loader:
+            status, config = self.request("GET", port, "/api/models/config")
+            self.assertEqual(status, 200)
+            self.assertEqual(self.profile(config, "sol")["thinking_level"], "low")
+            self.assertEqual(loader.call_count, 1)
+            for _ in range(4):
+                status, config = self.request("GET", port, "/api/models/config")
+                self.assertEqual(status, 200)
+                self.assertEqual(self.profile(config, "sol")["thinking_level"], "low")
+            self.assertEqual(loader.call_count, 1, "unchanged config must not be reparsed")
+
+        self.assertEqual(self.cfg.profiles["sol"].thinking_level, "low")
+        status, saved = self.request(
+            "POST", port, "/api/models/save", {"profiles": {"sol": {"weight": 4}}}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.profile(saved, "sol")["thinking_level"], "low")
+        status, config = self.request("GET", port, "/api/models/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.profile(config, "sol")["thinking_level"], "low")
+        self.assertEqual(self.profile(config, "sol")["weight"], 4)
+        from_disk = load_config(self.config_path, self.state_dir)
+        self.assertEqual(from_disk.profiles["sol"].thinking_level, "low")
+        self.assertEqual(from_disk.profiles["sol"].weight, 4)
+
+        proc = self.cli("models", "set-profile", "sol", "--thinking-level", "high")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        status, config = self.request("GET", port, "/api/models/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.profile(config, "sol")["thinking_level"], "high")
+        self.assertEqual(self.profile(config, "sol")["weight"], 4)
+
+    def test_tc15_transient_read_failure_preserves_signature_and_retries(self) -> None:
+        port = self.start_server()
+        _, config = self.request("GET", port, "/api/models/config")
+        self.assertEqual(self.profile(config, "sol")["thinking_level"], "")
+
+        proc = self.cli("models", "set-profile", "sol", "--thinking-level", "low")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        with patch("herdr_fleet.web_server.load_config", side_effect=OSError("transient")) as failing:
+            status, config = self.request("GET", port, "/api/models/config")
+            self.assertEqual(status, 200)
+            self.assertEqual(failing.call_count, 1)
+            self.assertEqual(self.profile(config, "sol")["thinking_level"], "")
+
+        with patch("herdr_fleet.web_server.load_config", wraps=load_config) as loader:
+            status, config = self.request("GET", port, "/api/models/config")
+            self.assertEqual(status, 200)
+            self.assertEqual(loader.call_count, 1)
+            self.assertEqual(self.profile(config, "sol")["thinking_level"], "low")
+
+    def test_tc14_invalid_external_config_keeps_last_good_then_recovers(self) -> None:
+        port = self.start_server()
+        proc = self.cli("models", "set-profile", "sol", "--thinking-level", "low")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        _, config = self.request("GET", port, "/api/models/config")
+        self.assertEqual(self.profile(config, "sol")["thinking_level"], "low")
+        good_text = self.config_path.read_text(encoding="utf-8")
+
+        self._atomic_write(good_text.replace('thinking_level = "low"', 'thinking_level = "impossible"', 1))
+        status, config = self.request("GET", port, "/api/models/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.profile(config, "sol")["thinking_level"], "low")
+
+        status, body = self.request(
+            "POST", port, "/api/models/save", {"profiles": {"sol": {"weight": 3}}}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("Unsupported thinking_level", body["error"])
+        status, config = self.request("GET", port, "/api/models/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.profile(config, "sol")["thinking_level"], "low")
+        self.assertEqual(self.profile(config, "sol")["weight"], 2)
+
+        self._atomic_write(good_text.replace('thinking_level = "low"', 'thinking_level = "high"', 1))
+        status, config = self.request("GET", port, "/api/models/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.profile(config, "sol")["thinking_level"], "high")
+        self.assertEqual(self.profile(config, "sol")["weight"], 2)
+
+        status, saved = self.request(
+            "POST", port, "/api/models/save", {"profiles": {"sol": {"weight": 3}}}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.profile(saved, "sol")["thinking_level"], "high")
+        self.assertEqual(self.profile(saved, "sol")["weight"], 3)
+
+
 class BrowserHarness:
     """Real headless Chrome via Playwright when the local harness env is provided."""
 

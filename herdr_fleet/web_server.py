@@ -19,7 +19,7 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .config import FleetConfig, remove_repo_from_config, update_models_config, upsert_repo_in_config
+from .config import FleetConfig, load_config, remove_repo_from_config, update_models_config, upsert_repo_in_config
 from .contexts import (
     audit_contexts,
     build_planner_context_bundle,
@@ -1204,6 +1204,14 @@ class FleetHTTPServer(ThreadingHTTPServer):
     request_queue_size = 64
 
 
+def _config_file_signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (int(st.st_mtime_ns), int(st.st_size), int(getattr(st, "st_ino", 0)))
+
+
 def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
     client = herdr or HerdrClient()
     use_state_cache = isinstance(client, HerdrClient)
@@ -1350,6 +1358,48 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
             state_cache["stale"] = True
             state_cache["invalidations"] += 1
             state_cond.notify_all()
+
+    models_config_lock = threading.Lock()
+    config_signature = {"value": _config_file_signature(cfg.config_path)}
+
+    def _refresh_models_config_if_changed() -> bool:
+        """Hot-reload model routing config when an external CLI atomically replaced config.toml.
+
+        The stat signature keeps unchanged polling requests free of TOML parsing. A changed file is
+        fully validated by load_config before any field on the live cfg is touched, so a bad or
+        transiently unreadable file leaves the running server on its last known-good config. The
+        same lock serializes model saves so a stale snapshot can never publish after a newer save.
+        """
+        signature = _config_file_signature(cfg.config_path)
+        if signature is None or signature == config_signature["value"]:
+            return False
+        with models_config_lock:
+            # Re-stat under the lock: a save or external replace may have landed since the fast check.
+            signature = _config_file_signature(cfg.config_path)
+            if signature is None or signature == config_signature["value"]:
+                return False
+            try:
+                fresh = load_config(cfg.config_path, cfg.state_dir)
+            except OSError:
+                # Transient read failure: keep the last good signature so the next request retries.
+                return False
+            except Exception:
+                # Invalid content: remember the attempted file so unchanged bad config is not reparsed.
+                config_signature["value"] = signature
+                return False
+            if _config_file_signature(cfg.config_path) != signature:
+                # The file changed while parsing; discard this snapshot and retry on the next request.
+                return False
+            cfg.profiles = fresh.profiles
+            cfg.auth_pools = fresh.auth_pools
+            cfg.coordinator_profile = fresh.coordinator_profile
+            cfg.planner_profile = fresh.planner_profile
+            cfg.simple_planner_profile = fresh.simple_planner_profile
+            cfg.reviewer_profile = fresh.reviewer_profile
+            cfg.qa_profile = fresh.qa_profile
+            config_signature["value"] = signature
+        _invalidate_state_cache()
+        return True
 
     launch_queue = LaunchQueueManager(cfg, client, on_change=_invalidate_state_cache)
     _ensure_state_worker()
@@ -1542,6 +1592,7 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
             self.end_headers()
 
         def do_GET(self) -> None:
+            _refresh_models_config_if_changed()
             parsed = urlparse(self.path)
             if parsed.path in ("/", "/dashboard.html", "/index.html"):
                 self._send_html(DASHBOARD_HTML_PATH)
@@ -1821,6 +1872,7 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
+            _refresh_models_config_if_changed()
             parsed = urlparse(self.path)
             if parsed.path == "/api/upload":
                 try:
@@ -2200,12 +2252,13 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                     auth_pools_in = body.get("auth_pools")
                     profiles_in = body.get("profiles")
                     reset_usage = _parse_bool_field(body, "reset_usage", False)
-                    result = update_models_config(
-                        cfg,
-                        fleet_roles=fleet_roles if isinstance(fleet_roles, dict) else None,
-                        auth_pools=auth_pools_in if isinstance(auth_pools_in, (dict, list)) else None,
-                        profiles=profiles_in if isinstance(profiles_in, (dict, list)) else None,
-                    )
+                    with models_config_lock:
+                        result = update_models_config(
+                            cfg,
+                            fleet_roles=fleet_roles if isinstance(fleet_roles, dict) else None,
+                            auth_pools=auth_pools_in if isinstance(auth_pools_in, (dict, list)) else None,
+                            profiles=profiles_in if isinstance(profiles_in, (dict, list)) else None,
+                        )
                     reset_count = 0
                     with FleetDB(cfg.db_path) as db:
                         if reset_usage:
@@ -3245,6 +3298,7 @@ def make_handler(cfg: FleetConfig, herdr: HerdrClient | None = None):
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
 
     FleetHandler.invalidate_state_cache = _invalidate_state_cache  # type: ignore[attr-defined]
+    FleetHandler.refresh_models_config = _refresh_models_config_if_changed  # type: ignore[attr-defined]
     return FleetHandler
 
 
@@ -3259,6 +3313,7 @@ def create_server(
     handler_cls = make_handler(cfg, herdr=herdr)
     server = FleetHTTPServer((host, port), handler_cls)
     server.invalidate_state_cache = getattr(handler_cls, "invalidate_state_cache", None)  # type: ignore[attr-defined]
+    server.refresh_models_config = getattr(handler_cls, "refresh_models_config", None)  # type: ignore[attr-defined]
     return server
 
 
@@ -3267,12 +3322,18 @@ def _start_auto_dispatcher(
     stop_event: threading.Event,
     *,
     interval_sec: float = 10.0,
+    refresh_models_config=None,
 ) -> threading.Thread:
     """Background daemon loop keeping planners, wakeups, and ready subtasks 100% automatic."""
     client = HerdrClient()
 
     def _loop() -> None:
         while not stop_event.wait(interval_sec):
+            if refresh_models_config is not None:
+                try:
+                    refresh_models_config()
+                except Exception:
+                    pass
             try:
                 res = run_auto_dispatch_tick(cfg, client)
                 if res.get("skipped"):
@@ -3334,7 +3395,12 @@ def serve_forever(cfg: FleetConfig, *, host: str = "127.0.0.1", port: int = 8765
     server = create_server(cfg, host=host, port=port)
     stop_event = threading.Event()
     interval = max(5.0, float(cfg.poll_interval_sec or 5) * 2.0)
-    _start_auto_dispatcher(cfg, stop_event, interval_sec=interval)
+    _start_auto_dispatcher(
+        cfg,
+        stop_event,
+        interval_sec=interval,
+        refresh_models_config=getattr(server, "refresh_models_config", None),
+    )
     _start_poller_scheduler(
         cfg,
         stop_event,
