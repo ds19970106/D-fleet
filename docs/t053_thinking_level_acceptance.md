@@ -2,6 +2,12 @@
 
 **集成终验通过。** 2026-12-12 在 macOS arm64 对 `5e66e2b` 复验，包含 s4 的 `4266661` 和 s5 的 `9da160f`。首轮 `20f04de` 发现的常驻 Web 配置过期、Pi OpenRouter 的 medium 被提升为 high 两项缺陷均已关闭。Codex、Antigravity 和 Pi 均由真实客户端确认新会话等级。集成门禁 167 项全部通过，含两项浏览器用例。
 
+## 可见窗口复验（L4）
+
+在独立 Web 端口 49505 上，用完整版 Google Chrome for Testing 159.0.8154.59 打开看板。真实窗口内，flash 卡初始继承 low；通过键盘选择 high，点击保存，再从看板重新打开弹窗，仍显示 high。macOS 窗口服务确认 Chrome PID 97262 的窗口 230278 位于屏幕上。操作系统按窗口号截取的 PNG 同时包含浏览器地址、flash 档位和选中值。随后从该次保存的 TOML 启动新 Pi 会话，PID 97674 的 RPC 返回 high，messageCount=0。
+
+物证位于同一归档的 `visible/evidence/`，其中 `os-window.png` 是系统窗口截图，`headed.json` 记录窗口身份、可见性与重开读数，`headed-flash-1.json` 记录新会话。在 macOS 图形登录会话中，将 `retest/evidence/initial.toml` 用作临时配置，启动独立 Web；用 `swiftc "$ev/window.swift" -o "$lab/window"` 构建窗口探针。使用完整版 Chrome 的普通窗口、临时 `--user-data-dir="$lab/profile-retry"`、回环 CDP 端口 0 和 `--enable-automation --no-proxy-server --use-mock-keychain --password-store=basic`（临时浏览器密码存储）。运行 `node "$ev/headed.js" "$lab"` 操作控件，截图后从 work 目录运行 `node "$ev/pi.js" "$ev" headed-flash`。后文 headless-shell 截图用于其余回归对照。
+
 ## 集成复验结果
 
 以下文件在 Fleet 归档的 `T053/T053-s3/local/T053-T053-s3/retest/evidence/`。同一 Web PID **85541** 全程监听 **127.0.0.1:65085**。
