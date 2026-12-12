@@ -4630,12 +4630,15 @@
             </div>
           </div>
           <div class="mc-prof-list">
-            ${profiles.map(pr => {
+            ${profiles.map((pr, profIdx) => {
               const poolDisabled = pr.auth_pool && (poolCapMap.get(pr.auth_pool) || 0) <= 0;
               const isOff = Number(pr.max_concurrent || 0) <= 0 || poolDisabled;
               const modelArg = extractModelNameFromArgs(pr.args);
               const bwSet = new Set(pr.balance_with || []);
               const peerChoices = profiles.filter(o => o.name !== pr.name);
+              const levelOptions = Array.isArray(pr.thinking_level_options) ? pr.thinking_level_options : [];
+              const levelSelectId = `mc-prof-thinking-${profIdx}`;
+              const inheritedHint = pr.inherited_thinking_level ? `（当前：${pr.inherited_thinking_level}）` : "";
               return `
                 <div class="mc-prof-card ${isOff ? "is-off" : ""}" data-mc-prof-card="${esc(pr.name)}">
                   <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
@@ -4682,6 +4685,14 @@
                         <option value="account_first" ${(pr.balance_strategy || "account_first") === "account_first" ? "selected" : ""}>account_first（首选优先）</option>
                       </select>
                     </div>
+                    ${levelOptions.length ? `
+                    <div class="mc-mini-field" style="grid-column: span 2;">
+                      <label for="${levelSelectId}">思考等级 (thinking_level)</label>
+                      <select id="${levelSelectId}" data-mc-prof="${esc(pr.name)}" data-mc-field="thinking_level" data-mc-orig="${esc(pr.thinking_level || "")}">
+                        <option value="" ${!pr.thinking_level ? "selected" : ""}>继承 — 沿用既有启动参数或客户端默认${esc(inheritedHint)}</option>
+                        ${levelOptions.map(level => `<option value="${esc(level)}" ${pr.thinking_level === level ? "selected" : ""}>${esc(level)}</option>`).join("")}
+                      </select>
+                    </div>` : ""}
                   </div>
 
                   <div class="mc-mini-field">
@@ -4743,6 +4754,7 @@
         const pr = el.dataset.mcProf;
         const field = el.dataset.mcField;
         if (!profiles[pr]) profiles[pr] = {};
+        if (field === "thinking_level" && el.value === (el.dataset.mcOrig ?? "")) return;
         if (field === "max_concurrent" || field === "weight") {
           profiles[pr][field] = Number(el.value || 0);
         } else if (field === "fallback_profiles" || field === "spillover_from") {

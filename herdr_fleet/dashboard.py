@@ -10,7 +10,7 @@ import time
 import unicodedata
 from typing import Any
 
-from .config import FleetConfig
+from .config import FleetConfig, inherited_thinking_level, thinking_level_options
 from .db import FleetDB
 from .herdr_client import HerdrClient
 from .mounted_agents import project_active_mounted_for_fleet
@@ -319,6 +319,10 @@ def collect_pools_and_profiles(
     profiles: list[dict[str, Any]] = []
     for name, p in cfg.profiles.items():
         u = db_prof_usage.get(name) or view_prof_usage.get(name) or {}
+        # Options are derived from the already-loaded profile args: no file or
+        # external-directory reads are added to this hot serialization path.
+        level_options = thinking_level_options(p)
+        level = getattr(p, "thinking_level", "")
         profiles.append(
             {
                 "name": name,
@@ -334,6 +338,9 @@ def collect_pools_and_profiles(
                 "fallback_profiles": list(getattr(p, "fallback_profiles", [])),
                 "description": getattr(p, "description", ""),
                 "args": list(getattr(p, "args", [])),
+                "thinking_level": level,
+                "thinking_level_options": level_options,
+                "inherited_thinking_level": inherited_thinking_level(p) if level_options else "",
                 "dispatch_count": int(u.get("dispatch_count", 0)),
                 "last_dispatched_at": u.get("last_dispatched_at"),
             }
@@ -388,17 +395,19 @@ def format_profiles_table(
         lines.append("  (No model profiles configured)")
     else:
         lines.append(
-            f"  {'PROFILE':<17} {'LABEL':<13} {'KIND':<6} {'TIER':<11} "
+            f"  {'PROFILE':<17} {'LABEL':<13} {'KIND':<6} {'TIER':<11} {'THINKING':<9} "
             f"{'AUTH_POOL':<17} {'CAP':<5} {'DISP':<6} {'BALANCE_WITH':<18} {'DESCRIPTION'}"
         )
-        lines.append("  " + "-" * 116)
+        lines.append("  " + "-" * 126)
         for pr in profiles:
             bal = ",".join(pr.get("balance_with") or []) or "-"
             tier = pr.get("tier") or "-"
+            thinking = pr.get("thinking_level") or "-"
             pool = pr.get("auth_pool") or "-"
             desc = _truncate(str(pr.get("description") or "-"), 38)
             lines.append(
                 f"  {_pad(str(pr['name']), 17)} {_pad(str(pr['label']), 13)} {pr['kind']:<6} {tier:<11} "
+                f"{_pad(str(thinking), 9)} "
                 f"{_pad(str(pool), 17)} {pr['max_concurrent']:<5} {pr['dispatch_count']:<6} "
                 f"{_pad(bal, 18)} {desc}"
             )

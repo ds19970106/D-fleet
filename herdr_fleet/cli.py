@@ -478,6 +478,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_m_prof.add_argument("--fallback-profiles", default=None, help="Comma-separated fallback profiles")
     p_m_prof.add_argument("--spillover-from", default=None, help="Comma-separated spillover source profiles")
     p_m_prof.add_argument("--description", default=None, help="Profile description for Planner")
+    p_m_prof.add_argument(
+        "--thinking-level",
+        default=None,
+        help="New-session thinking level for this profile ('' restores inherit)",
+    )
 
     p_m_reset = models_sub.add_parser("reset-usage", help="Reset historical profile dispatch counts for fresh balancing")
     p_m_reset.add_argument("--profile", default="", help="Specific profile (omit for all)")
@@ -1113,6 +1118,8 @@ def main(argv: list[str] | None = None) -> int:
                 prof_upd["spillover_from"] = args.spillover_from
             if args.description is not None:
                 prof_upd["description"] = args.description
+            if args.thinking_level is not None:
+                prof_upd["thinking_level"] = args.thinking_level
             res = update_models_config(cfg, profiles={args.name: prof_upd})
             print(json.dumps({"ok": True, **res}, ensure_ascii=False, indent=2))
             return 0
